@@ -2,7 +2,7 @@ import axios from 'axios';
 import { clearAuthSession, getStoredToken } from './auth';
 import defaultBanks from './constants/banks.json';
 
-const ATTENDANCE_API_URL = 'https://rely-jackson-desktops-pentium.trycloudflare.com/api';
+const ATTENDANCE_API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:5005/api';
 
 function resolveApiUrl() {
     if (typeof window !== 'undefined') {
@@ -10,12 +10,19 @@ function resolveApiUrl() {
         const runtimeApiUrl = params.get('apiUrl');
         if (runtimeApiUrl) return runtimeApiUrl;
 
+        if (window.location.protocol === 'file:') {
+            return 'http://127.0.0.1:5005/api';
+        }
+
         const hostname = window.location.hostname;
         if (hostname === 'localhost' || hostname === '127.0.0.1') {
             return 'http://127.0.0.1:5005/api';
         }
         if (/^192\.168\.\d+\.\d+$/.test(hostname) || /^10\.\d+\.\d+\.\d+$/.test(hostname)) {
             return `http://${hostname}:5005/api`;
+        }
+        if (hostname.endsWith('.trycloudflare.com') || hostname.endsWith('.loca.lt')) {
+            return `${window.location.origin}/api`;
         }
     }
 
