@@ -97,7 +97,7 @@ function AppShell({ activeTab, setActiveTab, currentUser, onLogout }) {
                 className={`sidebar-nav-item ${isActive ? 'active' : ''}`}
                 onClick={() => setActiveTab(tab.id)}
               >
-                <Icon size={18} />
+                <Icon size={16} />
                 <span>{tab.label}</span>
               </button>
             );
@@ -141,8 +141,14 @@ function AppShell({ activeTab, setActiveTab, currentUser, onLogout }) {
   );
 }
 
+function getInitialTab() {
+  if (typeof window === 'undefined') return 'attendance';
+  const tabParam = new URLSearchParams(window.location.search).get('tab');
+  return tabs.some((t) => t.id === tabParam) ? tabParam : 'attendance';
+}
+
 function App() {
-  const [activeTab, setActiveTab] = useState('attendance');
+  const [activeTab, setActiveTab] = useState(getInitialTab);
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [requiresAuth, setRequiresAuth] = useState(false);
   const [currentUser, setCurrentUser] = useState(getStoredUser());
