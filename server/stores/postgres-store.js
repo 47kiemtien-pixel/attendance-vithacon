@@ -60,13 +60,17 @@ async function createPostgresStore(options = {}) {
         if (!normalizedRecord) return;
 
         await client.query(
-            `INSERT INTO attendance_records (attendance_date, worker_id, status, daily_rate, position, location, note, travel_cost)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            `INSERT INTO attendance_records (attendance_date, worker_id, status, daily_rate, work_minutes, check_in, check_out, break_minutes, position, location, note, travel_cost)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
             [
                 date,
                 normalizedRecord.workerId,
                 normalizedRecord.status,
                 normalizedRecord.dailyRate,
+                normalizedRecord.workMinutes,
+                normalizedRecord.checkIn,
+                normalizedRecord.checkOut,
+                normalizedRecord.breakMinutes,
                 normalizedRecord.position,
                 normalizedRecord.location,
                 normalizedRecord.note,
@@ -101,6 +105,10 @@ async function createPostgresStore(options = {}) {
                 worker_id TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
                 status TEXT NOT NULL CHECK (status IN (${ATTENDANCE_STATUS_CHECK})),
                 daily_rate INTEGER NOT NULL DEFAULT 0,
+                work_minutes INTEGER NOT NULL DEFAULT 0,
+                check_in TEXT DEFAULT '',
+                check_out TEXT DEFAULT '',
+                break_minutes INTEGER NOT NULL DEFAULT 0,
                 position TEXT DEFAULT '',
                 location TEXT DEFAULT '',
                 note TEXT DEFAULT '',
@@ -139,6 +147,10 @@ async function createPostgresStore(options = {}) {
         try {
             await query('ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS note TEXT DEFAULT \'\'');
             await query('ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS travel_cost INTEGER NOT NULL DEFAULT 0');
+            await query('ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS work_minutes INTEGER NOT NULL DEFAULT 0');
+            await query('ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS check_in TEXT DEFAULT \'\'');
+            await query('ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS check_out TEXT DEFAULT \'\'');
+            await query('ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS break_minutes INTEGER NOT NULL DEFAULT 0');
             await query('ALTER TABLE attendance_records DROP CONSTRAINT IF EXISTS attendance_records_status_check');
             await query(`ALTER TABLE attendance_records ADD CONSTRAINT attendance_records_status_check CHECK (status IN (${ATTENDANCE_STATUS_CHECK}))`);
             await query('ALTER TABLE workers ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT \'working\'');
@@ -219,7 +231,8 @@ async function createPostgresStore(options = {}) {
     async function groupAttendanceRows() {
         const rows = (await query(
             `SELECT attendance_date::text AS attendance_date,
-                    worker_id, status, daily_rate, position, location, note, travel_cost
+                    worker_id, status, daily_rate, work_minutes, check_in, check_out, break_minutes,
+                    position, location, note, travel_cost
              FROM attendance_records
              ORDER BY attendance_date ASC, worker_id ASC`
         )).rows;
@@ -239,6 +252,10 @@ async function createPostgresStore(options = {}) {
                 workerId: row.worker_id,
                 status: row.status,
                 dailyRate: Number(row.daily_rate || 0),
+                workMinutes: Number(row.work_minutes || 0),
+                checkIn: row.check_in || '',
+                checkOut: row.check_out || '',
+                breakMinutes: Number(row.break_minutes || 0),
                 position: row.position || '',
                 location: row.location || '',
                 note: row.note || '',

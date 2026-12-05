@@ -1,4 +1,8 @@
-const WORK_DETAIL_STATUSES = new Set(['Full', 'Half']);
+const STANDARD_WORK_MINUTES = 480; // 8 hours = 1 standard workday
+const MAX_WORK_MINUTES = 1440; // 24 hours max per day
+const DEFAULT_LUNCH_BREAK_MINUTES = 90; // 1 hour 30 minutes default lunch break
+
+const WORK_DETAIL_STATUSES = new Set(['Full', 'Half', 'Hourly']);
 const NOTE_ONLY_STATUSES = new Set(['Absent', 'Holiday', 'Leave']);
 const TRAVEL_STATUS = 'Travel';
 const ATTENDANCE_STATUSES = new Set([
@@ -16,6 +20,65 @@ function normalizeAmount(value) {
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
+function normalizePositiveMinutes(value) {
+    const parsed = Math.round(Number(value || 0));
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    return Math.min(parsed, MAX_WORK_MINUTES);
+}
+
+function normalizeBreakMinutes(value) {
+    const parsed = Math.round(Number(value || 0));
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    return Math.min(parsed, MAX_WORK_MINUTES);
+}
+
+function normalizeClockTime(value) {
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    const match = /^(\d{1,2}):(\d{2})$/.exec(trimmed);
+    if (!match) return '';
+    const hours = Number(match[1]);
+    const minutes = Number(match[2]);
+    if (!Number.isInteger(hours) || !Number.isInteger(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+        return '';
+    }
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+function getWorkMinutes(record) {
+    if (!record || !WORK_DETAIL_STATUSES.has(record.status)) return 0;
+    const explicitMinutes = normalizePositiveMinutes(record.workMinutes);
+    if (record.status === 'Full') {
+        return explicitMinutes > 0 ? explicitMinutes : STANDARD_WORK_MINUTES;
+    }
+    if (record.status === 'Half') {
+        return explicitMinutes > 0 ? explicitMinutes : STANDARD_WORK_MINUTES / 2;
+    }
+    return explicitMinutes;
+}
+
+function getWorkDayFraction(record) {
+    const mins = getWorkMinutes(record);
+    return mins > 0 ? mins / STANDARD_WORK_MINUTES : 0;
+}
+
+function calculateDailyWage(dailyRate, workMinutes) {
+    const rate = normalizeAmount(dailyRate);
+    const mins = normalizePositiveMinutes(workMinutes);
+    if (rate <= 0 || mins <= 0) return 0;
+    return Math.round((rate * mins) / STANDARD_WORK_MINUTES);
+}
+
+function formatWorkDuration(workMinutes) {
+    const mins = normalizePositiveMinutes(workMinutes);
+    if (mins <= 0) return '0g';
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h > 0 && m > 0) return `${h}g ${m}p`;
+    if (h > 0) return `${h}g`;
+    return `${m}p`;
+}
+
 function normalizeAttendanceRecord(record) {
     if (!record || typeof record !== 'object') return null;
 
@@ -30,6 +93,10 @@ function normalizeAttendanceRecord(record) {
         workerId,
         status,
         dailyRate: 0,
+        workMinutes: 0,
+        checkIn: '',
+        checkOut: '',
+        breakMinutes: 0,
         position: '',
         location: '',
         note: normalizeText(record.note),
@@ -37,7 +104,23 @@ function normalizeAttendanceRecord(record) {
     };
 
     if (WORK_DETAIL_STATUSES.has(status)) {
+        const mins = normalizePositiveMinutes(record.workMinutes);
+        if (status === 'Hourly' && mins <= 0) {
+            return null;
+        }
+        const checkIn = normalizeClockTime(record.checkIn);
+        const checkOut = normalizeClockTime(record.checkOut);
+        const hasClockPair = Boolean(checkIn && checkOut);
+
         normalized.dailyRate = normalizeAmount(record.dailyRate);
+        normalized.workMinutes = status === 'Full'
+            ? (mins > 0 ? mins : STANDARD_WORK_MINUTES)
+            : status === 'Half'
+                ? (mins > 0 ? mins : STANDARD_WORK_MINUTES / 2)
+                : mins;
+        normalized.checkIn = hasClockPair ? checkIn : '';
+        normalized.checkOut = hasClockPair ? checkOut : '';
+        normalized.breakMinutes = hasClockPair ? normalizeBreakMinutes(record.breakMinutes) : 0;
         normalized.position = normalizeText(record.position);
         normalized.location = normalizeText(record.location);
         normalized.travelCost = normalizeAmount(record.travelCost);
@@ -75,8 +158,16 @@ function normalizeAttendanceEntries(entries) {
 
 module.exports = {
     ATTENDANCE_STATUSES,
+    DEFAULT_LUNCH_BREAK_MINUTES,
+    MAX_WORK_MINUTES,
+    STANDARD_WORK_MINUTES,
     WORK_DETAIL_STATUSES,
+    calculateDailyWage,
+    formatWorkDuration,
+    getWorkDayFraction,
+    getWorkMinutes,
     normalizeAttendanceEntries,
     normalizeAttendanceRecord,
-    normalizeAttendanceRecords
+    normalizeAttendanceRecords,
+    normalizeClockTime
 };

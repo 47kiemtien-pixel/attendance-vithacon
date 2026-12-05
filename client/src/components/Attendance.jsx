@@ -1,12 +1,30 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getWorkers, getAttendance, saveAttendanceRecord, getSettings } from '../api';
 import dayjs from 'dayjs';
 import { 
-  CalendarCheck, ChevronLeft, ChevronRight, X, User, 
-  Briefcase, MapPin, Wallet, Search, Users, Clock, UserX, CheckCircle2
+  CalendarCheck, ChevronLeft, ChevronRight, ChevronDown, X, User, 
+  Briefcase, MapPin, Wallet, Search, Clock, Utensils, RotateCcw
 } from 'lucide-react';
 import CurrencyInput from './CurrencyInput';
-import { parseVndAmount } from '../utils/currency';
+import { formatVndCurrency, parseVndAmount } from '../utils/currency';
+import {
+  STANDARD_WORK_MINUTES,
+  HALF_WORK_MINUTES,
+  MAX_WORK_MINUTES,
+  DEFAULT_LUNCH_BREAK_MINUTES,
+  WORK_DETAIL_STATUSES,
+  TIME_PRESETS,
+  SHIFT_PRESETS,
+  normalizeWorkMinutes,
+  normalizeClockString,
+  shouldAutoEnableLunch,
+  calculateInOutMinutes,
+  getRecordWorkMinutes,
+  calculateWageFromMinutes,
+  calculateRecordWage,
+  formatDurationVi,
+  formatDaysValueVi
+} from '../utils/attendance';
 import { useToast } from './Toast';
 
 const weekdayLabels = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
@@ -19,27 +37,60 @@ const getPresetLabel = (preset) => {
   return base || 'Mẫu chưa đặt';
 };
 
-const WORK_DETAIL_STATUSES = new Set(['Full', 'Half']);
-const quickStatuses = [
+const QUICK_WORK_STATUSES = [
   { value: 'Full', label: 'Công' },
   { value: 'Half', label: '1/2' },
+  { value: 'Hourly', label: 'Giờ' }
+];
+const QUICK_OTHER_STATUSES = [
   { value: 'Absent', label: 'Nghỉ' },
   { value: 'Leave', label: 'Phép' },
   { value: 'Holiday', label: 'Lễ' },
   { value: 'Travel', label: 'Đi' }
 ];
 
-const buildAttendancePayload = ({ status, dailyRate, position, location, note }) => {
+const splitWorkMinutes = (totalMinutes) => {
+  const safe = normalizeWorkMinutes(totalMinutes);
+  return {
+    hours: String(Math.floor(safe / 60)),
+    minutes: String(safe % 60)
+  };
+};
+
+const buildAttendancePayload = ({
+  status,
+  dailyRate,
+  position,
+  location,
+  note,
+  workMinutes,
+  checkIn = '',
+  checkOut = '',
+  breakMinutes = 0
+}) => {
   const normalizedNote = typeof note === 'string' ? note.trim() : '';
 
   if (WORK_DETAIL_STATUSES.has(status)) {
+    const resolvedMinutes = status === 'Full'
+      ? STANDARD_WORK_MINUTES
+      : status === 'Half'
+        ? HALF_WORK_MINUTES
+        : normalizeWorkMinutes(workMinutes);
+    const cleanIn = normalizeClockString(checkIn);
+    const cleanOut = normalizeClockString(checkOut);
+    const hasClockPair = Boolean(cleanIn && cleanOut);
+
     return {
       status,
       dailyRate: parseVndAmount(dailyRate),
       position: typeof position === 'string' ? position.trim() : '',
       location: typeof location === 'string' ? location.trim() : '',
       note: normalizedNote,
-      travelCost: 0
+      travelCost: 0,
+      workMinutes: resolvedMinutes,
+      checkIn: hasClockPair ? cleanIn : '',
+      checkOut: hasClockPair ? cleanOut : '',
+      breakMinutes: hasClockPair ? Math.max(0, Math.round(Number(breakMinutes || 0))) : 0
     };
   }
 
@@ -49,7 +100,11 @@ const buildAttendancePayload = ({ status, dailyRate, position, location, note })
     position: '',
     location: '',
     note: normalizedNote,
-    travelCost: 0
+    travelCost: 0,
+    workMinutes: 0,
+    checkIn: '',
+    checkOut: '',
+    breakMinutes: 0
   };
 };
 
@@ -63,10 +118,20 @@ const Attendance = () => {
   const [selectedCell, setSelectedCell] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editStatus, setEditStatus] = useState('Absent');
+  const [editInTime, setEditInTime] = useState('07:30');
+  const [editOutTime, setEditOutTime] = useState('17:00');
+  const [editHasLunch, setEditHasLunch] = useState(true);
+  const [editManualMode, setEditManualMode] = useState(false);
+  const [openClockField, setOpenClockField] = useState(null);
+  const [openPresetMenu, setOpenPresetMenu] = useState(false);
+  const [editHours, setEditHours] = useState('0');
+  const [editMinutes, setEditMinutes] = useState('0');
+  const [timeError, setTimeError] = useState('');
   const [editRate, setEditRate] = useState('');
   const [editPosition, setEditPosition] = useState('');
   const [editLocation, setEditLocation] = useState('');
   const [editNote, setEditNote] = useState('');
+  const hoursInputRef = useRef(null);
   const [selectedPresetId, setSelectedPresetId] = useState('');
   const [saving, setSaving] = useState(false);
   const [viewMode, setViewMode] = useState('week');
@@ -142,17 +207,19 @@ const Attendance = () => {
   const summary = useMemo(() => {
     let full = 0;
     let half = 0;
+    let hourly = 0;
     attendance.forEach((entry) => {
       if (!entry.date.startsWith(`${year}-${String(month).padStart(2, '0')}`)) return;
       entry.records.forEach((record) => {
         const isActive = activeWorkers.some((w) => String(w.id) === String(record.workerId));
         if (isActive) {
           if (record.status === 'Full') full += 1;
-          if (record.status === 'Half') half += 1;
+          else if (record.status === 'Half') half += 1;
+          else if (record.status === 'Hourly') hourly += 1;
         }
       });
     });
-    return { full, half };
+    return { full, half, hourly };
   }, [attendance, month, year, activeWorkers]);
 
   const weekLabel = useMemo(() => {
@@ -204,11 +271,110 @@ const Attendance = () => {
     });
   }, [currentDate, daysInMonth, month, viewMode, weekStartDate, year]);
 
-  const handleCellClick = (worker, dayLabel, dateStr) => {
+  useEffect(() => {
+    if (!isModalOpen) return undefined;
+
+    const handleDocMouseDown = (event) => {
+      if (openClockField && !event.target.closest('[data-clock-wrap]')) {
+        setOpenClockField(null);
+      }
+      if (openPresetMenu && !event.target.closest('[data-preset-wrap]')) {
+        setOpenPresetMenu(false);
+      }
+    };
+
+    const handleDocKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      if (openClockField) {
+        setOpenClockField(null);
+      } else if (openPresetMenu) {
+        setOpenPresetMenu(false);
+      } else {
+        setIsModalOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleDocMouseDown);
+    document.addEventListener('keydown', handleDocKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleDocMouseDown);
+      document.removeEventListener('keydown', handleDocKeyDown);
+    };
+  }, [isModalOpen, openClockField, openPresetMenu]);
+
+  const openAttendanceModal = (worker, dayLabel, dateStr, overrideStatus = null) => {
     const record = getDayRecord(worker.id, dateStr);
+    const initialStatus = overrideStatus || (record ? record.status : 'Absent');
+    const existingMinutes = getRecordWorkMinutes(record);
 
     setSelectedCell({ worker, dateStr, day: dayLabel });
-    setEditStatus(record ? record.status : 'Absent');
+    setEditStatus(initialStatus);
+    setOpenClockField(null);
+    setOpenPresetMenu(false);
+
+    if (initialStatus === 'Full') {
+      const checkIn = record?.checkIn || '07:30';
+      const checkOut = record?.checkOut || '17:00';
+      const hasLunch = record?.checkIn ? Number(record.breakMinutes || 0) > 0 : true;
+      setEditInTime(checkIn);
+      setEditOutTime(checkOut);
+      setEditHasLunch(hasLunch);
+      setEditManualMode(false);
+      setEditHours('8');
+      setEditMinutes('0');
+    } else if (initialStatus === 'Half') {
+      const checkIn = record?.checkIn || '07:30';
+      const checkOut = record?.checkOut || '11:30';
+      const hasLunch = record?.checkIn ? Number(record.breakMinutes || 0) > 0 : false;
+      setEditInTime(checkIn);
+      setEditOutTime(checkOut);
+      setEditHasLunch(hasLunch);
+      setEditManualMode(false);
+      setEditHours('4');
+      setEditMinutes('0');
+    } else if (initialStatus === 'Hourly') {
+      const hasSavedClock = Boolean(record?.checkIn && record?.checkOut);
+      if (hasSavedClock) {
+        const hasLunch = Number(record.breakMinutes || 0) > 0;
+        const calc = calculateInOutMinutes(record.checkIn, record.checkOut, hasLunch ? DEFAULT_LUNCH_BREAK_MINUTES : 0);
+        const matchesCalc = calc.valid && existingMinutes > 0 && calc.netMinutes === existingMinutes;
+        const parts = splitWorkMinutes(existingMinutes || calc.netMinutes);
+        setEditInTime(record.checkIn);
+        setEditOutTime(record.checkOut);
+        setEditHasLunch(hasLunch);
+        setEditManualMode(!matchesCalc && existingMinutes > 0);
+        setEditHours(parts.hours);
+        setEditMinutes(parts.minutes);
+      } else if (existingMinutes > 0) {
+        const parts = splitWorkMinutes(existingMinutes);
+        setEditInTime('07:30');
+        setEditOutTime('17:00');
+        setEditHasLunch(true);
+        setEditManualMode(true);
+        setEditHours(parts.hours);
+        setEditMinutes(parts.minutes);
+      } else {
+        setEditInTime('07:30');
+        setEditOutTime('15:30');
+        setEditHasLunch(true);
+        setEditManualMode(false);
+        setEditHours('6');
+        setEditMinutes('30');
+      }
+      setTimeout(() => {
+        hoursInputRef.current?.focus();
+        hoursInputRef.current?.select();
+      }, 0);
+    } else {
+      setEditInTime('07:30');
+      setEditOutTime('17:00');
+      setEditHasLunch(true);
+      setEditManualMode(false);
+      setEditHours('0');
+      setEditMinutes('0');
+    }
+
+    setTimeError('');
     setEditRate(record?.dailyRate || worker.dailyRate || '');
     setEditPosition(record?.position ?? '');
     setEditLocation(record?.location ?? '');
@@ -217,8 +383,75 @@ const Attendance = () => {
     setIsModalOpen(true);
   };
 
+  const handleCellClick = (worker, dayLabel, dateStr) => {
+    openAttendanceModal(worker, dayLabel, dateStr);
+  };
+
+  const syncStatusFromMinutes = (totalMinutes, fallbackStatus = 'Hourly') => {
+    if (totalMinutes === STANDARD_WORK_MINUTES) {
+      setEditStatus('Full');
+    } else if (totalMinutes === HALF_WORK_MINUTES) {
+      setEditStatus('Half');
+    } else {
+      setEditStatus(fallbackStatus);
+    }
+  };
+
+  const applyInOutCalculation = (nextIn, nextOut, nextHasLunch, { keepStatus = false } = {}) => {
+    setEditManualMode(false);
+    setTimeError('');
+    const calc = calculateInOutMinutes(nextIn, nextOut, nextHasLunch ? DEFAULT_LUNCH_BREAK_MINUTES : 0);
+    if (calc.valid) {
+      const parts = splitWorkMinutes(calc.netMinutes);
+      setEditHours(parts.hours);
+      setEditMinutes(parts.minutes);
+      if (!keepStatus) {
+        syncStatusFromMinutes(calc.netMinutes, 'Hourly');
+      }
+    } else {
+      setEditHours('0');
+      setEditMinutes('0');
+      if (!keepStatus) {
+        setEditStatus('Hourly');
+      }
+    }
+  };
+
   const handleEditStatusChange = (status) => {
     setEditStatus(status);
+    setTimeError('');
+    setOpenClockField(null);
+
+    if (status === 'Full') {
+      setEditInTime('07:30');
+      setEditOutTime('17:00');
+      setEditHasLunch(true);
+      setEditManualMode(false);
+      setEditHours('8');
+      setEditMinutes('0');
+    } else if (status === 'Half') {
+      setEditInTime('07:30');
+      setEditOutTime('11:30');
+      setEditHasLunch(false);
+      setEditManualMode(false);
+      setEditHours('4');
+      setEditMinutes('0');
+    } else if (status === 'Hourly') {
+      const currentTotal = (parseInt(editHours || '0', 10) || 0) * 60 + (parseInt(editMinutes || '0', 10) || 0);
+      if (currentTotal <= 0) {
+        setEditInTime('07:30');
+        setEditOutTime('15:30');
+        setEditHasLunch(true);
+        setEditManualMode(false);
+        setEditHours('6');
+        setEditMinutes('30');
+      }
+      setTimeout(() => {
+        hoursInputRef.current?.focus();
+        hoursInputRef.current?.select();
+      }, 0);
+    }
+
     if (
       WORK_DETAIL_STATUSES.has(status)
       && parseVndAmount(editRate) <= 0
@@ -228,17 +461,151 @@ const Attendance = () => {
     }
   };
 
+  const handleShiftPresetSelect = (preset) => {
+    const nextLunch = Number(preset.breakMinutes || 0) > 0;
+    setEditInTime(preset.checkIn);
+    setEditOutTime(preset.checkOut);
+    setEditHasLunch(nextLunch);
+    setOpenClockField(null);
+    applyInOutCalculation(preset.checkIn, preset.checkOut, nextLunch);
+  };
+
+  const handlePickClockTime = (field, clockValue) => {
+    const nextIn = field === 'in' ? clockValue : editInTime;
+    const nextOut = field === 'out' ? clockValue : editOutTime;
+    const nextLunch = shouldAutoEnableLunch(nextIn, nextOut);
+    setEditInTime(nextIn);
+    setEditOutTime(nextOut);
+    setEditHasLunch(nextLunch);
+    setOpenClockField(null);
+    applyInOutCalculation(nextIn, nextOut, nextLunch);
+  };
+
+  const handleClockInputChange = (field, raw) => {
+    const filtered = raw.replace(/[^\d:]/g, '').slice(0, 5);
+    const nextIn = field === 'in' ? filtered : editInTime;
+    const nextOut = field === 'out' ? filtered : editOutTime;
+    if (field === 'in') setEditInTime(filtered);
+    else setEditOutTime(filtered);
+
+    const normIn = normalizeClockString(nextIn);
+    const normOut = normalizeClockString(nextOut);
+    if (normIn && normOut) {
+      applyInOutCalculation(normIn, normOut, editHasLunch);
+    } else {
+      setEditManualMode(false);
+      setTimeError('');
+    }
+  };
+
+  const handleClockInputBlur = (field) => {
+    const raw = field === 'in' ? editInTime : editOutTime;
+    const normalized = normalizeClockString(raw);
+    if (!normalized) return;
+    const nextIn = field === 'in' ? normalized : normalizeClockString(editInTime) || editInTime;
+    const nextOut = field === 'out' ? normalized : normalizeClockString(editOutTime) || editOutTime;
+    if (field === 'in') setEditInTime(normalized);
+    else setEditOutTime(normalized);
+    if (normalizeClockString(nextIn) && normalizeClockString(nextOut)) {
+      applyInOutCalculation(nextIn, nextOut, editHasLunch);
+    }
+  };
+
+  const handleToggleLunchBreak = () => {
+    const nextLunch = !editHasLunch;
+    setEditHasLunch(nextLunch);
+    applyInOutCalculation(editInTime, editOutTime, nextLunch);
+  };
+
+  const handleResyncFromInOut = () => {
+    const nextIn = normalizeClockString(editInTime) || '07:30';
+    const nextOut = normalizeClockString(editOutTime) || '17:00';
+    setEditInTime(nextIn);
+    setEditOutTime(nextOut);
+    applyInOutCalculation(nextIn, nextOut, editHasLunch);
+  };
+
+  const syncStatusFromTimeStrings = (nextHoursStr, nextMinutesStr) => {
+    const h = parseInt(nextHoursStr || '0', 10) || 0;
+    const m = h >= 24 ? 0 : (parseInt(nextMinutesStr || '0', 10) || 0);
+    const total = Math.min(MAX_WORK_MINUTES, h * 60 + m);
+    setEditManualMode(true);
+    setTimeError('');
+    syncStatusFromMinutes(total, 'Hourly');
+  };
+
+  const handleHoursChange = (raw) => {
+    const digits = raw.replace(/\D/g, '');
+    if (digits === '') {
+      setEditHours('');
+      syncStatusFromTimeStrings('0', editMinutes);
+      return;
+    }
+    const clamped = Math.min(24, Math.max(0, parseInt(digits, 10)));
+    const nextHoursStr = String(clamped);
+    const nextMinutesStr = clamped === 24 ? '0' : editMinutes;
+    setEditHours(nextHoursStr);
+    if (clamped === 24) setEditMinutes('0');
+    syncStatusFromTimeStrings(nextHoursStr, nextMinutesStr);
+  };
+
+  const handleMinutesChange = (raw) => {
+    const digits = raw.replace(/\D/g, '');
+    if (digits === '') {
+      setEditMinutes('');
+      syncStatusFromTimeStrings(editHours, '0');
+      return;
+    }
+    const parsed = parseInt(digits, 10);
+    const hoursNum = parseInt(editHours || '0', 10) || 0;
+    const clamped = hoursNum >= 24 ? 0 : Math.min(59, Math.max(0, parsed));
+    const nextMinutesStr = String(clamped);
+    setEditMinutes(nextMinutesStr);
+    syncStatusFromTimeStrings(editHours, nextMinutesStr);
+  };
+
+  const inOutCalculation = useMemo(() => {
+    return calculateInOutMinutes(
+      editInTime,
+      editOutTime,
+      editHasLunch ? DEFAULT_LUNCH_BREAK_MINUTES : 0
+    );
+  }, [editInTime, editOutTime, editHasLunch]);
+
+  const computedModalMinutes = useMemo(() => {
+    if (!WORK_DETAIL_STATUSES.has(editStatus)) return 0;
+    if (!editManualMode) {
+      return inOutCalculation.valid ? inOutCalculation.netMinutes : 0;
+    }
+    const h = Math.min(24, Math.max(0, parseInt(editHours || '0', 10) || 0));
+    const m = h >= 24 ? 0 : Math.min(59, Math.max(0, parseInt(editMinutes || '0', 10) || 0));
+    return Math.min(MAX_WORK_MINUTES, h * 60 + m);
+  }, [editStatus, editManualMode, inOutCalculation, editHours, editMinutes]);
+
   const handleQuickStatus = async (worker, status) => {
+    if (status === 'Hourly') {
+      openAttendanceModal(worker, currentDate.format('DD/MM'), mobileDateIso, 'Hourly');
+      return;
+    }
+
     const key = `${worker.id}-${mobileDateIso}-${status}`;
     setQuickSavingKey(key);
     try {
       const currentRecord = getDayRecord(worker.id, mobileDateIso);
+      const timeMeta = status === 'Full'
+        ? { checkIn: '07:30', checkOut: '17:00', breakMinutes: DEFAULT_LUNCH_BREAK_MINUTES }
+        : status === 'Half'
+          ? { checkIn: '07:30', checkOut: '11:30', breakMinutes: 0 }
+          : { checkIn: '', checkOut: '', breakMinutes: 0 };
+
       const recordPayload = buildAttendancePayload({
         status,
         dailyRate: WORK_DETAIL_STATUSES.has(status) ? (currentRecord?.dailyRate || worker.dailyRate || '') : '',
         position: currentRecord?.position || '',
         location: currentRecord?.location || '',
-        note: currentRecord?.note || ''
+        note: currentRecord?.note || '',
+        workMinutes: status === 'Full' ? STANDARD_WORK_MINUTES : status === 'Half' ? HALF_WORK_MINUTES : 0,
+        ...timeMeta
       });
 
       await saveAttendanceRecord(
@@ -249,7 +616,13 @@ const Attendance = () => {
         recordPayload.position,
         recordPayload.location,
         recordPayload.note,
-        0
+        0,
+        recordPayload.workMinutes,
+        {
+          checkIn: recordPayload.checkIn,
+          checkOut: recordPayload.checkOut,
+          breakMinutes: recordPayload.breakMinutes
+        }
       );
       await fetchData();
       toast.success(`Đã cập nhật công cho ${worker.name}`);
@@ -263,8 +636,29 @@ const Attendance = () => {
 
   const handleSaveCell = async () => {
     if (!selectedCell) return;
+
+    if (WORK_DETAIL_STATUSES.has(editStatus)) {
+      if (!editManualMode && !inOutCalculation.valid) {
+        setTimeError(inOutCalculation.error);
+        return;
+      }
+      if (computedModalMinutes <= 0) {
+        setTimeError('Vui lòng nhập số giờ hoặc phút lớn hơn 0.');
+        hoursInputRef.current?.focus();
+        return;
+      }
+    }
+
     setSaving(true);
     try {
+      const timeMeta = WORK_DETAIL_STATUSES.has(editStatus) && !editManualMode
+        ? {
+            checkIn: normalizeClockString(editInTime),
+            checkOut: normalizeClockString(editOutTime),
+            breakMinutes: editHasLunch ? DEFAULT_LUNCH_BREAK_MINUTES : 0
+          }
+        : { checkIn: '', checkOut: '', breakMinutes: 0 };
+
       const recordPayload = buildAttendancePayload({
         status: editStatus,
         dailyRate: WORK_DETAIL_STATUSES.has(editStatus)
@@ -272,7 +666,9 @@ const Attendance = () => {
           : editRate,
         position: editPosition,
         location: editLocation,
-        note: editNote
+        note: editNote,
+        workMinutes: computedModalMinutes,
+        ...timeMeta
       });
 
       await saveAttendanceRecord(
@@ -283,7 +679,13 @@ const Attendance = () => {
         recordPayload.position,
         recordPayload.location,
         recordPayload.note,
-        0
+        0,
+        recordPayload.workMinutes,
+        {
+          checkIn: recordPayload.checkIn,
+          checkOut: recordPayload.checkOut,
+          breakMinutes: recordPayload.breakMinutes
+        }
       );
       await fetchData();
       setIsModalOpen(false);
@@ -333,6 +735,7 @@ const Attendance = () => {
           <span>{activeWorkers.length} công nhân</span>
           <span>{summary.full} công đủ</span>
           <span>{summary.half} nửa công</span>
+          {summary.hourly > 0 && <span>{summary.hourly} theo giờ</span>}
           <span>{viewMode === 'week' ? `Đang xem tuần ${weekLabel}` : 'Đang xem cả tháng'}</span>
         </div>
 
@@ -440,8 +843,9 @@ const Attendance = () => {
         </div>
 
         <div className="attendance-legend">
-          <span><i className="legend-box legend-full" /> Đủ công</span>
-          <span><i className="legend-box legend-half" /> Nửa công</span>
+          <span><i className="legend-box legend-full" /> Đủ công (8g)</span>
+          <span><i className="legend-box legend-half" /> Nửa công (4g)</span>
+          <span><i className="legend-box legend-hourly" /> Theo giờ</span>
           <span><i className="legend-box legend-holiday" /> Nghỉ lễ</span>
           <span><i className="legend-box legend-leave" /> Nghỉ phép</span>
           <span><i className="legend-box legend-empty" /> Chưa chấm</span>
@@ -480,7 +884,18 @@ const Attendance = () => {
               ) : mobileWorkers.map((worker) => {
                 const record = getDayRecord(worker.id, mobileDateIso);
                 const status = record?.status;
-                const statusLabel = quickStatuses.find((item) => item.value === status)?.label || 'Chưa chấm';
+                const workMinutes = getRecordWorkMinutes(record);
+                const earnedWage = calculateRecordWage(record, worker.dailyRate);
+                const statusLabel =
+                  status === 'Full' ? 'Đủ công' :
+                  status === 'Half' ? '1/2 công' :
+                  status === 'Hourly' ? formatDurationVi(workMinutes) :
+                  status === 'Absent' ? 'Nghỉ' :
+                  status === 'Leave' ? 'Phép' :
+                  status === 'Holiday' ? 'Nghỉ lễ' :
+                  status === 'Travel' ? 'Di chuyển' :
+                  'Chưa chấm';
+                const showMobileWorkTime = WORK_DETAIL_STATUSES.has(status) && workMinutes > 0;
                 return (
                   <article key={worker.id} className={`mobile-attendance-card ${record ? 'is-done' : ''}`}>
                     <div className="mobile-attendance-card-head">
@@ -492,29 +907,55 @@ const Attendance = () => {
                       <span className={`mobile-status-pill status-${status ? status.toLowerCase() : 'empty'}`}>{statusLabel}</span>
                     </div>
 
-                    {(record?.location || record?.position || record?.note) && (
+                    {(showMobileWorkTime || record?.location || record?.position || record?.note) && (
                       <div className="mobile-attendance-details">
-                        {record.location && <span><MapPin size={13} /> {record.location}</span>}
-                        {record.position && <span><Briefcase size={13} /> {record.position}</span>}
-                        {record.note && <span>{record.note}</span>}
+                        {showMobileWorkTime && (
+                          <span className="tabular-nums">
+                            <Clock size={13} />
+                            {formatDurationVi(workMinutes)}
+                            {record?.checkIn && record?.checkOut ? ` (${record.checkIn}–${record.checkOut})` : ''}
+                            {earnedWage > 0 ? ` · ${earnedWage.toLocaleString('vi-VN')}đ` : ''}
+                          </span>
+                        )}
+                        {record?.location && <span><MapPin size={13} /> {record.location}</span>}
+                        {record?.position && <span><Briefcase size={13} /> {record.position}</span>}
+                        {record?.note && <span>{record.note}</span>}
                       </div>
                     )}
 
-                    <div className="mobile-quick-status-grid">
-                      {quickStatuses.map((s) => {
-                        const key = `${worker.id}-${mobileDateIso}-${s.value}`;
-                        return (
-                          <button
-                            key={s.value}
-                            type="button"
-                            className={`quick-status-btn status-${s.value.toLowerCase()} ${record?.status === s.value ? 'active' : ''}`}
-                            onClick={() => handleQuickStatus(worker, s.value)}
-                            disabled={Boolean(quickSavingKey)}
-                          >
-                            {quickSavingKey === key ? '...' : s.label}
-                          </button>
-                        );
-                      })}
+                    <div className="mobile-quick-status-stack">
+                      <div className="mobile-quick-work-row">
+                        {QUICK_WORK_STATUSES.map((s) => {
+                          const key = `${worker.id}-${mobileDateIso}-${s.value}`;
+                          return (
+                            <button
+                              key={s.value}
+                              type="button"
+                              className={`quick-status-btn status-${s.value.toLowerCase()} ${record?.status === s.value ? 'active' : ''}`}
+                              onClick={() => handleQuickStatus(worker, s.value)}
+                              disabled={Boolean(quickSavingKey)}
+                            >
+                              {quickSavingKey === key ? '...' : s.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="mobile-quick-leave-row">
+                        {QUICK_OTHER_STATUSES.map((s) => {
+                          const key = `${worker.id}-${mobileDateIso}-${s.value}`;
+                          return (
+                            <button
+                              key={s.value}
+                              type="button"
+                              className={`quick-status-btn status-${s.value.toLowerCase()} ${record?.status === s.value ? 'active' : ''}`}
+                              onClick={() => handleQuickStatus(worker, s.value)}
+                              disabled={Boolean(quickSavingKey)}
+                            >
+                              {quickSavingKey === key ? '...' : s.label}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
 
                     <button
@@ -564,19 +1005,22 @@ const Attendance = () => {
                       const record = getDayRecord(worker.id, item.iso);
                       const status = record?.status;
                       const showWorkDetails = WORK_DETAIL_STATUSES.has(status);
-                      const dailyRate = Number(record?.dailyRate || 0);
+                      const workMinutes = getRecordWorkMinutes(record);
+                      const earnedWage = calculateRecordWage(record, worker.dailyRate);
                       const isToday = item.iso === todayIso;
-                      const tone = 
-                        status === 'Leave' ? 'leave' : 
-                        status === 'Absent' ? 'absent' : 
+                      const tone =
+                        status === 'Hourly' ? 'hourly' :
+                        status === 'Leave' ? 'leave' :
+                        status === 'Absent' ? 'absent' :
                         status === 'Travel' ? 'travel' : '';
-                      
-                      const label = 
-                        status === 'Full' ? 'Đủ công' : 
-                        status === 'Half' ? 'Nửa công' : 
-                        status === 'Holiday' ? 'Nghỉ lễ' : 
-                        status === 'Leave' ? 'Nghỉ phép' : 
-                        status === 'Absent' ? 'Nghỉ' : 
+
+                      const label =
+                        status === 'Full' ? 'Đủ công' :
+                        status === 'Half' ? 'Nửa công' :
+                        status === 'Hourly' ? formatDurationVi(workMinutes) :
+                        status === 'Holiday' ? 'Nghỉ lễ' :
+                        status === 'Leave' ? 'Nghỉ phép' :
+                        status === 'Absent' ? 'Nghỉ' :
                         status === 'Travel' ? 'Di chuyển' : '';
 
                       return (
@@ -593,15 +1037,20 @@ const Attendance = () => {
                             {status ? (
                               <div className="cell-info-stack">
                                 <div className="cell-status-badge">{label}</div>
+                                {status === 'Hourly' && record.checkIn && record.checkOut && (
+                                  <div className="cell-detail-line tabular-nums">
+                                    <Clock size={10} /> {record.checkIn}–{record.checkOut}
+                                  </div>
+                                )}
                                 {showWorkDetails && record.location && (
                                   <div className="cell-detail-line"><MapPin size={10} /> {record.location}</div>
                                 )}
                                 {showWorkDetails && record.position && (
                                   <div className="cell-detail-line"><Briefcase size={10} /> {record.position}</div>
                                 )}
-                                {showWorkDetails && dailyRate > 0 && (
-                                  <div className="cell-amount">
-                                    {dailyRate.toLocaleString('vi-VN')}đ
+                                {showWorkDetails && earnedWage > 0 && (
+                                  <div className="cell-amount tabular-nums">
+                                    {earnedWage.toLocaleString('vi-VN')}đ
                                   </div>
                                 )}
                                 {record.note && (
@@ -627,119 +1076,410 @@ const Attendance = () => {
 
       {isModalOpen && selectedCell && (
         <div className="modal-overlay">
-          <div className="modal-content attendance-modal">
+          <div className={`modal-content attendance-modal ${showWorkDetailForm ? 'attendance-modal-wide' : ''}`}>
             <div className="modal-header">
               <div>
                 <div className="panel-kicker">Chấm công ngày {selectedCell.day}/{year}</div>
-                <h3>{selectedCell.worker.name}</h3>
+                <h3 className="att-modal-worker-title">
+                  <span>{selectedCell.worker.name}</span>
+                  {Number(parseVndAmount(editRate) || selectedCell.worker.dailyRate || 0) > 0 && (
+                    <span className="att-modal-worker-rate tabular-nums">
+                      · {formatVndCurrency(parseVndAmount(editRate) || selectedCell.worker.dailyRate)}/8g
+                    </span>
+                  )}
+                </h3>
               </div>
-              <button className="close-btn" onClick={() => setIsModalOpen(false)}>
+              <button type="button" className="close-btn" onClick={() => setIsModalOpen(false)} aria-label="Đóng">
                 <X size={20} />
               </button>
             </div>
 
             <div className="modal-body">
-              <div className="form-group">
-                <label className="form-label">Trạng thái</label>
-                <div className="attendance-group">
-                  <button type="button" className={`attendance-btn ${editStatus === 'Full' ? 'active-full' : ''}`} onClick={() => handleEditStatusChange('Full')}>
-                    Đủ công
-                  </button>
-                  <button type="button" className={`attendance-btn ${editStatus === 'Half' ? 'active-half' : ''}`} onClick={() => handleEditStatusChange('Half')}>
-                    Nửa công
-                  </button>
-                  <button type="button" className={`attendance-btn ${editStatus === 'Absent' ? 'active-absent' : ''}`} onClick={() => handleEditStatusChange('Absent')}>
-                    Nghỉ
-                  </button>
-                  <button type="button" className={`attendance-btn ${editStatus === 'Holiday' ? 'active-holiday' : ''}`} onClick={() => handleEditStatusChange('Holiday')}>
-                    Nghỉ lễ
-                  </button>
-                  <button type="button" className={`attendance-btn ${editStatus === 'Leave' ? 'active-leave' : ''}`} onClick={() => handleEditStatusChange('Leave')}>
-                    Phép
-                  </button>
-                  <button type="button" className={`attendance-btn ${editStatus === 'Travel' ? 'active-travel' : ''}`} onClick={() => handleEditStatusChange('Travel')}>
-                    Di chuyển
-                  </button>
-                </div>
-              </div>
+              <div className={showWorkDetailForm ? 'att-modal-two-col' : ''}>
+                <div className="att-modal-col-left">
+                  <div className="form-group att-card-section">
+                    <label className="form-label">Trạng thái</label>
+                    <div className="attendance-status-rows">
+                      <div className="attendance-group attendance-group-primary">
+                        <button
+                          type="button"
+                          className={`attendance-btn attendance-btn-stacked ${editStatus === 'Full' ? 'active-full' : ''}`}
+                          onClick={() => handleEditStatusChange('Full')}
+                        >
+                          <span>Đủ công</span>
+                          <small>8 tiếng</small>
+                        </button>
+                        <button
+                          type="button"
+                          className={`attendance-btn attendance-btn-stacked ${editStatus === 'Half' ? 'active-half' : ''}`}
+                          onClick={() => handleEditStatusChange('Half')}
+                        >
+                          <span>Nửa công</span>
+                          <small>4 tiếng</small>
+                        </button>
+                        <button
+                          type="button"
+                          className={`attendance-btn attendance-btn-stacked ${editStatus === 'Hourly' ? 'active-hourly' : ''}`}
+                          onClick={() => handleEditStatusChange('Hourly')}
+                        >
+                          <span>Theo giờ</span>
+                          <small>In/Out · Tổng</small>
+                        </button>
+                      </div>
+                      <div className="attendance-group attendance-group-secondary">
+                        <button type="button" className={`attendance-btn ${editStatus === 'Absent' ? 'active-absent' : ''}`} onClick={() => handleEditStatusChange('Absent')}>
+                          Nghỉ
+                        </button>
+                        <button type="button" className={`attendance-btn ${editStatus === 'Holiday' ? 'active-holiday' : ''}`} onClick={() => handleEditStatusChange('Holiday')}>
+                          Nghỉ lễ
+                        </button>
+                        <button type="button" className={`attendance-btn ${editStatus === 'Leave' ? 'active-leave' : ''}`} onClick={() => handleEditStatusChange('Leave')}>
+                          Phép
+                        </button>
+                        <button type="button" className={`attendance-btn ${editStatus === 'Travel' ? 'active-travel' : ''}`} onClick={() => handleEditStatusChange('Travel')}>
+                          Di chuyển
+                        </button>
+                      </div>
+                    </div>
+                  </div>
 
-              {showWorkDetailForm && (
-                <div className="attendance-form-stack">
-                  {presets.length > 0 && (
-                    <div className="form-group">
-                      <label className="form-label">Mẫu công việc</label>
-                      <select
-                        className="form-input"
-                        value={selectedPresetId}
-                        onChange={(e) => {
-                          setSelectedPresetId(e.target.value);
-                          const preset = presets.find((item) => item.id === e.target.value);
-                          if (preset) {
-                            setEditPosition(preset.position);
-                            setEditLocation(preset.location);
-                            setEditRate(preset.rate);
-                          }
-                        }}
+                  {showWorkDetailForm && (
+                    <div className="att-card-section att-time-card">
+                      <div className="att-time-card-head">
+                        <label className="form-label" htmlFor="att-hours-input">Vào / Ra ⇄ Tổng tiếng</label>
+                        <span className={`att-mode-pill ${editManualMode ? 'is-manual' : 'is-inout'}`}>
+                          {editManualMode ? 'Đang nhập tay' : 'Tự tính In/Out'}
+                        </span>
+                      </div>
+
+                      <div className="att-shift-presets">
+                        {SHIFT_PRESETS.map((preset) => {
+                          const isSelected = !editManualMode
+                            && normalizeClockString(editInTime) === preset.checkIn
+                            && normalizeClockString(editOutTime) === preset.checkOut
+                            && (preset.breakMinutes > 0) === editHasLunch;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              className={`att-shift-btn ${isSelected ? 'is-active' : ''}`}
+                              onClick={() => handleShiftPresetSelect(preset)}
+                            >
+                              <span className="att-shift-label">{preset.label}</span>
+                              <span className="att-shift-range tabular-nums">{preset.range}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="att-clock-grid">
+                        <div className="att-clock-wrap" data-clock-wrap>
+                          <label className="att-sub-label" htmlFor="att-in-input">Giờ vào (In)</label>
+                          <div className={`att-clock-field ${openClockField === 'in' ? 'is-open' : ''}`}>
+                            <Clock size={15} className="att-clock-icon" aria-hidden="true" />
+                            <input
+                              id="att-in-input"
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={5}
+                              className="att-clock-input tabular-nums"
+                              value={editInTime}
+                              onChange={(e) => handleClockInputChange('in', e.target.value)}
+                              onBlur={() => handleClockInputBlur('in')}
+                              placeholder="07:30"
+                            />
+                            <button
+                              type="button"
+                              className="att-clock-trigger"
+                              aria-label="Chọn nhanh giờ vào"
+                              aria-expanded={openClockField === 'in'}
+                              onClick={() => setOpenClockField((cur) => (cur === 'in' ? null : 'in'))}
+                            >
+                              <ChevronDown size={15} />
+                            </button>
+                          </div>
+                          {openClockField === 'in' && (
+                            <div className="att-clock-popover" role="listbox" aria-label="Chọn giờ vào">
+                              {TIME_PRESETS.map((t) => (
+                                <button
+                                  key={t}
+                                  type="button"
+                                  className={`att-clock-option tabular-nums ${normalizeClockString(editInTime) === t ? 'is-selected' : ''}`}
+                                  onClick={() => handlePickClockTime('in', t)}
+                                >
+                                  {t}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="att-clock-wrap" data-clock-wrap>
+                          <label className="att-sub-label" htmlFor="att-out-input">Giờ ra (Out)</label>
+                          <div className={`att-clock-field ${openClockField === 'out' ? 'is-open' : ''}`}>
+                            <Clock size={15} className="att-clock-icon" aria-hidden="true" />
+                            <input
+                              id="att-out-input"
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={5}
+                              className="att-clock-input tabular-nums"
+                              value={editOutTime}
+                              onChange={(e) => handleClockInputChange('out', e.target.value)}
+                              onBlur={() => handleClockInputBlur('out')}
+                              placeholder="17:00"
+                            />
+                            <button
+                              type="button"
+                              className="att-clock-trigger"
+                              aria-label="Chọn nhanh giờ ra"
+                              aria-expanded={openClockField === 'out'}
+                              onClick={() => setOpenClockField((cur) => (cur === 'out' ? null : 'out'))}
+                            >
+                              <ChevronDown size={15} />
+                            </button>
+                          </div>
+                          {openClockField === 'out' && (
+                            <div className="att-clock-popover" role="listbox" aria-label="Chọn giờ ra">
+                              {TIME_PRESETS.map((t) => (
+                                <button
+                                  key={t}
+                                  type="button"
+                                  className={`att-clock-option tabular-nums ${normalizeClockString(editOutTime) === t ? 'is-selected' : ''}`}
+                                  onClick={() => handlePickClockTime('out', t)}
+                                >
+                                  {t}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={editHasLunch}
+                        className={`att-lunch-switch ${editHasLunch ? 'is-on' : ''}`}
+                        onClick={handleToggleLunchBreak}
                       >
-                        <option value="">-- Chọn mẫu đã lưu --</option>
-                        {presets.map((preset) => (
-                          <option key={preset.id} value={preset.id}>
-                            {getPresetLabel(preset)}
-                          </option>
-                        ))}
-                      </select>
+                        <span className="att-lunch-left">
+                          <span className="att-lunch-icon" aria-hidden="true">
+                            <Utensils size={14} />
+                          </span>
+                          <span className="att-lunch-text">
+                            <strong>Trừ nghỉ trưa 1g 30p</strong>
+                            <small>{editHasLunch ? 'Tự trừ 90 phút nghỉ trưa khi tính công' : 'Không trừ trưa (ca sáng / chiều riêng)'}</small>
+                          </span>
+                        </span>
+                        <span className="att-switch-track" aria-hidden="true">
+                          <span className="att-switch-thumb" />
+                        </span>
+                      </button>
+
+                      <div className="att-manual-divider">
+                        <div className="att-manual-head">
+                          <span className="att-manual-title">Tổng giờ thực tế quy ra</span>
+                          {editManualMode ? (
+                            <button type="button" className="att-resync-btn" onClick={handleResyncFromInOut}>
+                              <RotateCcw size={12} /> Tính lại theo In/Out
+                            </button>
+                          ) : (
+                            <span className="att-manual-hint">Sửa ô dưới nếu muốn gõ tay</span>
+                          )}
+                        </div>
+                        <div className="att-time-grid">
+                          <div className={`att-time-field ${timeError ? 'is-invalid' : ''}`}>
+                            <input
+                              ref={hoursInputRef}
+                              id="att-hours-input"
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={3}
+                              className="att-time-input tabular-nums"
+                              value={editHours}
+                              onChange={(e) => handleHoursChange(e.target.value)}
+                              onBlur={() => {
+                                if (editHours === '') setEditHours('0');
+                              }}
+                              placeholder="0"
+                              aria-label="Số giờ làm"
+                            />
+                            <span className="att-time-unit">giờ</span>
+                          </div>
+                          <div className={`att-time-field ${timeError ? 'is-invalid' : ''}`}>
+                            <input
+                              id="att-minutes-input"
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={3}
+                              className="att-time-input tabular-nums"
+                              value={editMinutes}
+                              onChange={(e) => handleMinutesChange(e.target.value)}
+                              onBlur={() => {
+                                if (editMinutes === '') setEditMinutes('0');
+                              }}
+                              placeholder="0"
+                              aria-label="Số phút làm"
+                            />
+                            <span className="att-time-unit">phút</span>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   )}
-
-                  <div className="form-group">
-                    <label className="form-label">Vị trí công việc</label>
-                    <div className="input-with-icon">
-                      <Briefcase size={16} />
-                      <input className="form-input embedded-input" value={editPosition} onChange={(e) => setEditPosition(e.target.value)} placeholder="Ví dụ: Thợ hàn" />
-                    </div>
-                  </div>
-
-                  <div className="form-group">
-                    <label className="form-label">Địa điểm</label>
-                    <div className="input-with-icon">
-                      <MapPin size={16} />
-                      <input className="form-input embedded-input" value={editLocation} onChange={(e) => setEditLocation(e.target.value)} placeholder="Ví dụ: Đắk Lắk" />
-                    </div>
-                  </div>
-
-                  <div className="form-group">
-                    <label className="form-label">Mức lương / ngày</label>
-                    <CurrencyInput
-                      value={editRate}
-                      onValueChange={setEditRate}
-                      icon={Wallet}
-                      wrapperClassName="input-with-icon"
-                      inputClassName="form-input embedded-input"
-                      placeholder="650.000"
-                    />
-                  </div>
-
-                  <div className="form-group">
-                    <label className="form-label">Ghi chú</label>
-                    <textarea 
-                      className="form-input" 
-                      value={editNote} 
-                      onChange={(e) => setEditNote(e.target.value)} 
-                      placeholder="Ví dụ: Nghỉ lễ Giải phóng miền Nam"
-                      rows={2}
-                    />
-                  </div>
                 </div>
-              )}
+
+                {showWorkDetailForm && (
+                  <div className="att-modal-col-right">
+                    <div className="att-summary-card tabular-nums">
+                      {!editManualMode && (
+                        <div className="att-formula-row">
+                          {inOutCalculation.valid ? (
+                            <span>
+                              Ca: <strong>{formatDurationVi(inOutCalculation.grossMinutes)}</strong>
+                              {inOutCalculation.breakDeducted > 0
+                                ? <> − Nghỉ trưa: <strong>{formatDurationVi(inOutCalculation.breakDeducted)}</strong></>
+                                : ' (không trừ trưa)'}
+                              {' = '}
+                              <strong className="att-formula-net">{formatDurationVi(inOutCalculation.netMinutes)}</strong>
+                            </span>
+                          ) : (
+                            <span className="att-formula-error">{inOutCalculation.error}</span>
+                          )}
+                        </div>
+                      )}
+                      <div className="att-summary-metrics">
+                        <div className="att-summary-metric">
+                          <span>Quy đổi</span>
+                          <strong>
+                            {formatDaysValueVi(computedModalMinutes / STANDARD_WORK_MINUTES)} công
+                            {computedModalMinutes > 0 ? ` (${formatDurationVi(computedModalMinutes)})` : ''}
+                          </strong>
+                        </div>
+                        <div className="att-summary-metric att-summary-wage">
+                          <span>Tạm tính</span>
+                          <strong>
+                            {formatVndCurrency(
+                              calculateWageFromMinutes(
+                                parseVndAmount(editRate) || Number(selectedCell?.worker?.dailyRate || 0),
+                                computedModalMinutes
+                              )
+                            )}
+                          </strong>
+                        </div>
+                      </div>
+                      {timeError && (
+                        <p className="att-time-error" role="alert">
+                          {timeError}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="att-card-section attendance-form-stack">
+                      {presets.length > 0 && (
+                        <div className="form-group att-preset-wrap" data-preset-wrap>
+                          <label className="form-label">Mẫu công việc</label>
+                          <button
+                            type="button"
+                            className="att-custom-select-btn"
+                            aria-expanded={openPresetMenu}
+                            onClick={() => setOpenPresetMenu((v) => !v)}
+                          >
+                            <span>
+                              {selectedPresetId
+                                ? getPresetLabel(presets.find((item) => item.id === selectedPresetId) || {})
+                                : '-- Chọn mẫu đã lưu --'}
+                            </span>
+                            <ChevronDown size={16} />
+                          </button>
+                          {openPresetMenu && (
+                            <div className="att-custom-select-popover" role="listbox">
+                              <button
+                                type="button"
+                                className={`att-custom-select-opt ${selectedPresetId === '' ? 'is-selected' : ''}`}
+                                onClick={() => {
+                                  setSelectedPresetId('');
+                                  setOpenPresetMenu(false);
+                                }}
+                              >
+                                -- Không dùng mẫu --
+                              </button>
+                              {presets.map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  className={`att-custom-select-opt ${selectedPresetId === preset.id ? 'is-selected' : ''}`}
+                                  onClick={() => {
+                                    setSelectedPresetId(preset.id);
+                                    setEditPosition(preset.position);
+                                    setEditLocation(preset.location);
+                                    setEditRate(preset.rate);
+                                    setOpenPresetMenu(false);
+                                  }}
+                                >
+                                  <span>{getPresetLabel(preset)}</span>
+                                  {preset.rate ? <small className="tabular-nums">{Number(preset.rate).toLocaleString('vi-VN')}đ</small> : null}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="attendance-form-two-col">
+                        <div className="form-group">
+                          <label className="form-label">Vị trí công việc</label>
+                          <div className="input-with-icon">
+                            <Briefcase size={16} />
+                            <input className="form-input embedded-input" value={editPosition} onChange={(e) => setEditPosition(e.target.value)} placeholder="Thợ hàn" />
+                          </div>
+                        </div>
+
+                        <div className="form-group">
+                          <label className="form-label">Địa điểm</label>
+                          <div className="input-with-icon">
+                            <MapPin size={16} />
+                            <input className="form-input embedded-input" value={editLocation} onChange={(e) => setEditLocation(e.target.value)} placeholder="Đắk Lắk" />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="form-group">
+                        <label className="form-label">Mức lương / ngày (8g)</label>
+                        <CurrencyInput
+                          value={editRate}
+                          onValueChange={setEditRate}
+                          icon={Wallet}
+                          wrapperClassName="input-with-icon"
+                          inputClassName="form-input embedded-input"
+                          placeholder="650.000"
+                        />
+                      </div>
+
+                      <div className="form-group">
+                        <label className="form-label">Ghi chú</label>
+                        <textarea
+                          className="form-input"
+                          value={editNote}
+                          onChange={(e) => setEditNote(e.target.value)}
+                          placeholder="Ví dụ: Tăng ca hoặc về sớm..."
+                          rows={2}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {showSupplementaryForm && (
                 <div className="attendance-form-stack">
                   <div className="form-group">
                     <label className="form-label">Ghi chú</label>
-                    <textarea 
-                      className="form-input" 
-                      value={editNote} 
-                      onChange={(e) => setEditNote(e.target.value)} 
+                    <textarea
+                      className="form-input"
+                      value={editNote}
+                      onChange={(e) => setEditNote(e.target.value)}
                       placeholder="Lý do nghỉ, tên ngày lễ..."
                       rows={2}
                     />
@@ -749,9 +1489,13 @@ const Attendance = () => {
             </div>
 
             <div className="modal-footer">
-              <button className="btn btn-outline" onClick={() => setIsModalOpen(false)}>Hủy</button>
-              <button className="btn btn-primary" onClick={handleSaveCell} disabled={saving}>
-                {saving ? 'Đang lưu...' : 'Lưu lại'}
+              <button type="button" className="btn btn-outline" onClick={() => setIsModalOpen(false)}>Hủy</button>
+              <button type="button" className="btn btn-primary" onClick={handleSaveCell} disabled={saving}>
+                {saving
+                  ? 'Đang lưu...'
+                  : showWorkDetailForm
+                    ? `Lưu (${formatDaysValueVi(computedModalMinutes / STANDARD_WORK_MINUTES)} công)`
+                    : 'Lưu lại'}
               </button>
             </div>
           </div>

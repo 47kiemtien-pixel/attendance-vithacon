@@ -13,6 +13,11 @@ import {
   X
 } from 'lucide-react';
 import { downloadWorkersReportDocx, getAttendance, getWorkers } from '../api';
+import {
+  calculateRecordWage,
+  formatDaysFromMinutesVi,
+  getRecordWorkMinutes
+} from '../utils/attendance';
 import { formatVndCurrency } from '../utils/currency';
 import { downloadMultipleWorkersPayrollImages } from '../utils/payrollImage';
 import DatePickerField from './DatePickerField';
@@ -167,7 +172,7 @@ const Reports = () => {
     loadData();
   }, [loadData]);
 
-  // Compute days and estimated wage per worker within [startDate, endDate]
+  // Compute minutes, workdays and estimated wage per worker within [startDate, endDate]
   const periodStatsByWorker = useMemo(() => {
     const map = new Map();
     if (!startDate || !endDate || startDate > endDate) return map;
@@ -183,21 +188,12 @@ const Reports = () => {
         const worker = workerMap.get(wId);
         if (!worker) continue;
 
-        const rate = Number(rec.dailyRate || worker.dailyRate || 0);
-        let addDays = 0;
-        let addWage = 0;
-        if (rec.status === 'Full') {
-          addDays = 1;
-          addWage = rate;
-        } else if (rec.status === 'Half') {
-          addDays = 0.5;
-          addWage = rate * 0.5;
-        } else {
-          continue;
-        }
+        const addMinutes = getRecordWorkMinutes(rec);
+        if (addMinutes <= 0) continue;
 
-        const prev = map.get(wId) || { days: 0, estimatedWage: 0 };
-        prev.days += addDays;
+        const addWage = calculateRecordWage(rec, worker.dailyRate);
+        const prev = map.get(wId) || { totalMinutes: 0, estimatedWage: 0 };
+        prev.totalMinutes += addMinutes;
         prev.estimatedWage += addWage;
         map.set(wId, prev);
       }
@@ -243,14 +239,14 @@ const Reports = () => {
 
   const selectedSummary = useMemo(() => {
     const selected = workers.filter((w) => selectedSet.has(String(w.id)));
-    let totalDays = 0;
+    let totalMinutes = 0;
     let totalWage = 0;
     let missingBankCount = 0;
 
     for (const w of selected) {
       const st = periodStatsByWorker.get(String(w.id));
       if (st) {
-        totalDays += st.days;
+        totalMinutes += st.totalMinutes;
         totalWage += st.estimatedWage;
       }
       if (!w.bankAccount || !String(w.bankAccount).trim()) {
@@ -261,7 +257,7 @@ const Reports = () => {
     return {
       selected,
       count: selected.length,
-      totalDays,
+      totalMinutes,
       totalWage,
       missingBankCount
     };
@@ -605,7 +601,7 @@ const Reports = () => {
                 {filteredWorkers.map((worker) => {
                   const wId = String(worker.id);
                   const isSelected = selectedSet.has(wId);
-                  const stats = periodStatsByWorker.get(wId) || { days: 0, estimatedWage: 0 };
+                  const stats = periodStatsByWorker.get(wId) || { totalMinutes: 0, estimatedWage: 0 };
                   const hasBank = Boolean(worker.bankAccount && String(worker.bankAccount).trim());
                   const bankLabel = worker.bankShortName || worker.bankName || 'Ngân hàng';
                   const hasResigned = worker.status === 'resigned';
@@ -659,7 +655,7 @@ const Reports = () => {
 
                       <div className="rep-wc-foot">
                         <span className="rep-wc-days tabular-nums">
-                          <span className="rep-wc-days-strong">{formatDays(stats.days)}</span>
+                          <span className="rep-wc-days-strong">{formatDaysFromMinutesVi(stats.totalMinutes)}</span>
                           {' · '}
                           {formatVndCurrency(worker.dailyRate)}/ng
                         </span>
@@ -728,7 +724,7 @@ const Reports = () => {
             <div className="rep-summary-row">
               <span className="rep-summary-label">Tổng ngày công</span>
               <span className="rep-summary-val tabular-nums">
-                {formatDays(selectedSummary.totalDays)}
+                {formatDaysFromMinutesVi(selectedSummary.totalMinutes)}
               </span>
             </div>
             <div className="rep-summary-row">

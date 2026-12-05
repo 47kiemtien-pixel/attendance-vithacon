@@ -11,6 +11,12 @@ const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, Alignm
 const { createJsonStore } = require('./stores/json-store');
 const { createPostgresStore } = require('./stores/postgres-store');
 const {
+    STANDARD_WORK_MINUTES,
+    calculateDailyWage,
+    formatWorkDuration,
+    getWorkMinutes
+} = require('./stores/attendance-normalizer');
+const {
     generateVietQREmvCo,
     getVietQRImageUrl,
     getBankLogoBuffer,
@@ -90,7 +96,7 @@ async function buildWorkerReportChildren(worker, dateRange, attendance, options 
         }),
     ];
 
-    let totalFull = 0;
+    let totalWorkMinutes = 0;
     let totalWage = 0;
     for (let i = 0; i < daysCount; i++) {
         const d = startDate.add(i, 'day');
@@ -102,18 +108,25 @@ async function buildWorkerReportChildren(worker, dateRange, attendance, options 
         let wageText = '-';
         if (rec) {
             const rate = Number(rec.dailyRate || 0);
+            const mins = getWorkMinutes(rec);
             let wage = 0;
             if (rec.status === 'Full') {
-                statusText = 'CÔNG';
-                totalFull += 1;
+                statusText = `CÔNG (${formatWorkDuration(mins)})`;
                 statusColor = '15803d';
-                wage = rate;
+                totalWorkMinutes += mins;
+                wage = calculateDailyWage(rate, mins);
             }
             else if (rec.status === 'Half') {
-                statusText = '1/2 CÔNG';
-                totalFull += 0.5;
+                statusText = `1/2 CÔNG (${formatWorkDuration(mins)})`;
                 statusColor = 'B45309';
-                wage = rate * 0.5;
+                totalWorkMinutes += mins;
+                wage = calculateDailyWage(rate, mins);
+            }
+            else if (rec.status === 'Hourly') {
+                statusText = formatWorkDuration(mins);
+                statusColor = '0369A1';
+                totalWorkMinutes += mins;
+                wage = calculateDailyWage(rate, mins);
             }
             else if (rec.status === 'Holiday') { statusText = 'NGHỈ LỄ'; statusColor = 'B91C1C'; }
             else if (rec.status === 'Leave') { statusText = 'PHÉP'; statusColor = '2563EB'; }
@@ -141,6 +154,7 @@ async function buildWorkerReportChildren(worker, dateRange, attendance, options 
         }));
     }
 
+    const totalFull = Math.round((totalWorkMinutes / STANDARD_WORK_MINUTES) * 100) / 100;
     const netSalary = totalWage;
 
     // Build VietQR and Payment Box
@@ -304,7 +318,12 @@ async function buildWorkerReportChildren(worker, dateRange, attendance, options 
                                 new Paragraph({
                                     children: [
                                         new TextRun({ text: 'Tổng số công: ', size: 20, color: slate }),
-                                        new TextRun({ text: `${totalFull}`, bold: true, size: 20, color: navy }),
+                                        new TextRun({
+                                            text: totalWorkMinutes > 0 ? `${totalFull} (${formatWorkDuration(totalWorkMinutes)})` : `${totalFull}`,
+                                            bold: true,
+                                            size: 20,
+                                            color: navy
+                                        }),
                                     ]
                                 }),
                                 new Paragraph({
@@ -488,26 +507,25 @@ function getSafeSheetName(worker, index) {
 function calculateWorkerReportTotals(worker, dateRange, attendance) {
     let current = dayjs(dateRange.start);
     const end = dayjs(dateRange.end);
-    let workTotal = 0;
+    let totalWorkMinutes = 0;
     let wageTotal = 0;
 
     while (current.isBefore(end) || current.isSame(end)) {
         const attendanceDay = attendance.find((item) => item.date === current.format('YYYY-MM-DD'));
         const record = attendanceDay?.records.find((item) => String(item.workerId) === String(worker.id));
         const dailyRate = Number(record?.dailyRate || 0);
+        const mins = getWorkMinutes(record);
 
-        if (record?.status === 'Full') {
-            workTotal += 1;
-            wageTotal += dailyRate;
-        } else if (record?.status === 'Half') {
-            workTotal += 0.5;
-            wageTotal += dailyRate * 0.5;
+        if (mins > 0) {
+            totalWorkMinutes += mins;
+            wageTotal += calculateDailyWage(dailyRate, mins);
         }
 
         current = current.add(1, 'day');
     }
 
-    return { workTotal, wageTotal };
+    const workTotal = Math.round((totalWorkMinutes / STANDARD_WORK_MINUTES) * 100) / 100;
+    return { workTotal, totalWorkMinutes, wageTotal };
 }
 
 function addWorkersSummarySheet(workbook, workers, dateRange, attendance) {
@@ -551,7 +569,7 @@ async function addWorkerReportSheet(workbook, worker, dateRange, attendance, ind
 
     let current = dayjs(dateRange.start);
     const end = dayjs(dateRange.end);
-    let total = 0;
+    let totalWorkMinutes = 0;
     let wageTotal = 0;
 
     while(current.isBefore(end) || current.isSame(end)) {
@@ -560,9 +578,11 @@ async function addWorkerReportSheet(workbook, worker, dateRange, attendance, ind
         const rec = att?.records.find(r => String(r.workerId) === String(worker.id));
         let status = '-';
         const rate = Number(rec?.dailyRate || 0);
+        const mins = getWorkMinutes(rec);
         let wage = 0;
-        if(rec?.status === 'Full') { status = 'CÔNG'; total += 1; wage = rate; }
-        else if(rec?.status === 'Half') { status = '1/2 CÔNG'; total += 0.5; wage = rate * 0.5; }
+        if(rec?.status === 'Full') { status = `CÔNG (${formatWorkDuration(mins)})`; totalWorkMinutes += mins; wage = calculateDailyWage(rate, mins); }
+        else if(rec?.status === 'Half') { status = `1/2 CÔNG (${formatWorkDuration(mins)})`; totalWorkMinutes += mins; wage = calculateDailyWage(rate, mins); }
+        else if(rec?.status === 'Hourly') { status = formatWorkDuration(mins); totalWorkMinutes += mins; wage = calculateDailyWage(rate, mins); }
         else if(rec?.status === 'Absent') { status = 'NGHỈ'; }
         else if(rec?.status === 'Travel') { status = 'DI CHUYỂN'; }
         else if(rec?.status === 'Holiday') { status = 'NGHỈ LỄ'; }
@@ -581,6 +601,7 @@ async function addWorkerReportSheet(workbook, worker, dateRange, attendance, ind
         current = current.add(1, 'day');
     }
 
+    const total = Math.round((totalWorkMinutes / STANDARD_WORK_MINUTES) * 100) / 100;
     const netSalary = wageTotal;
 
     sheet.addRow([]);
@@ -726,8 +747,19 @@ async function createServer(options = {}) {
     app.get('/api/attendance', async (req, res) => res.json(await store.getAttendance()));
     app.post('/api/attendance', async (req, res) => res.json(await store.replaceAttendanceForDate(req.body.date, req.body.records)));
     app.post('/api/attendance/record', async (req, res) => {
-        const { date, workerId, status, dailyRate, position, location, note, travelCost } = req.body;
-        const result = await store.upsertAttendanceRecord(date, workerId, { status, dailyRate, position, location, note, travelCost });
+        const { date, workerId, status, dailyRate, workMinutes, checkIn, checkOut, breakMinutes, position, location, note, travelCost } = req.body;
+        const result = await store.upsertAttendanceRecord(date, workerId, {
+            status,
+            dailyRate,
+            workMinutes,
+            checkIn,
+            checkOut,
+            breakMinutes,
+            position,
+            location,
+            note,
+            travelCost
+        });
         res.json(result || { success: true });
     });
 
@@ -759,28 +791,25 @@ async function createServer(options = {}) {
             const sheet = workbook.addWorksheet(`Tháng ${month}-${year}`);
             sheet.addRow(['STT', 'Họ và tên', ...Array.from({ length: 31 }, (_, i) => i + 1), 'Tổng công', 'Tổng tiền công', 'Thực nhận', 'Ngân hàng', 'Số tài khoản', 'Tên thụ hưởng']);
             workers.forEach((w, idx) => {
-                let total = 0;
+                let totalWorkMinutes = 0;
                 let wageTotal = 0;
                 const rowData = [idx + 1, w.name];
                 for(let d=1; d<=31; d++) {
                     const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
                     const att = attendance.find(a => a.date === dateStr);
                     const rec = att?.records.find(r => String(r.workerId) === String(w.id));
-                    if (rec?.status === 'Full') {
-                        total += 1;
-                        wageTotal += Number(rec.dailyRate || 0);
-                        rowData.push(1);
-                    }
-                    else if (rec?.status === 'Half') {
-                        total += 0.5;
-                        wageTotal += Number(rec.dailyRate || 0) * 0.5;
-                        rowData.push(0.5);
+                    const mins = getWorkMinutes(rec);
+                    if (mins > 0) {
+                        totalWorkMinutes += mins;
+                        wageTotal += calculateDailyWage(rec.dailyRate, mins);
+                        rowData.push(Math.round((mins / STANDARD_WORK_MINUTES) * 100) / 100);
                     }
                     else if (rec?.status === 'Absent' || rec?.status === 'Leave' || rec?.status === 'Travel' || rec?.status === 'Holiday') {
                         rowData.push(0);
                     }
                     else rowData.push('');
                 }
+                const total = Math.round((totalWorkMinutes / STANDARD_WORK_MINUTES) * 100) / 100;
                 rowData.push(total);
                 rowData.push(wageTotal);
                 rowData.push(wageTotal);

@@ -160,9 +160,31 @@ export const saveAttendance = async (date, records) => {
     return response.data;
 };
 
-export const saveAttendanceRecord = async (date, workerId, status, dailyRate, position, location, note, travelCost) => {
-    const response = await apiClient.post('/attendance/record', { 
-        date, workerId, status, dailyRate, position, location, note, travelCost 
+export const saveAttendanceRecord = async (
+    date,
+    workerId,
+    status,
+    dailyRate,
+    position,
+    location,
+    note,
+    travelCost,
+    workMinutes = 0,
+    timeDetails = {}
+) => {
+    const response = await apiClient.post('/attendance/record', {
+        date,
+        workerId,
+        status,
+        dailyRate,
+        workMinutes,
+        checkIn: timeDetails?.checkIn || '',
+        checkOut: timeDetails?.checkOut || '',
+        breakMinutes: Number(timeDetails?.breakMinutes || 0),
+        position,
+        location,
+        note,
+        travelCost
     });
     return response.data;
 };

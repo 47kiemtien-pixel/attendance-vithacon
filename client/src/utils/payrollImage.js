@@ -1,5 +1,12 @@
 import dayjs from 'dayjs';
 import { formatVndCurrency } from './currency';
+import {
+  STANDARD_WORK_MINUTES,
+  getRecordWorkMinutes,
+  calculateRecordWage,
+  formatDurationVi,
+  formatDaysValueVi
+} from './attendance';
 
 function sanitizeFilename(value) {
   return String(value || '')
@@ -44,7 +51,7 @@ export async function generateWorkerPayrollCanvas(worker, dateRange, attendance,
   let current = dayjs(dateRange.start);
   const end = dayjs(dateRange.end);
 
-  let totalWorkDays = 0;
+  let totalWorkMinutes = 0;
   let totalWage = 0;
 
   while (current.isBefore(end) || current.isSame(end)) {
@@ -55,18 +62,24 @@ export async function generateWorkerPayrollCanvas(worker, dateRange, attendance,
     let statusText = '-';
     let statusType = 'none';
     const rate = Number(rec?.dailyRate || worker.dailyRate || 0);
+    const workMinutes = getRecordWorkMinutes(rec);
     let wage = 0;
 
     if (rec?.status === 'Full') {
       statusText = 'ĐỦ CÔNG';
       statusType = 'full';
-      totalWorkDays += 1;
-      wage = rate;
+      totalWorkMinutes += workMinutes;
+      wage = calculateRecordWage(rec, worker.dailyRate);
     } else if (rec?.status === 'Half') {
       statusText = '1/2 CÔNG';
       statusType = 'half';
-      totalWorkDays += 0.5;
-      wage = rate * 0.5;
+      totalWorkMinutes += workMinutes;
+      wage = calculateRecordWage(rec, worker.dailyRate);
+    } else if (rec?.status === 'Hourly') {
+      statusText = formatDurationVi(workMinutes).toUpperCase();
+      statusType = 'hourly';
+      totalWorkMinutes += workMinutes;
+      wage = calculateRecordWage(rec, worker.dailyRate);
     } else if (rec?.status === 'Absent') {
       statusText = 'NGHỈ';
       statusType = 'absent';
@@ -337,7 +350,9 @@ export async function generateWorkerPayrollCanvas(worker, dateRange, attendance,
     if (row.statusType === 'full') {
       badgeColor = '#059669'; badgeBg = '#ecfdf5'; badgeBorder = '#a7f3d0';
     } else if (row.statusType === 'half') {
-      badgeColor = '#0284c7'; badgeBg = '#f0f9ff'; badgeBorder = '#bae6fd';
+      badgeColor = '#b45309'; badgeBg = '#fffbeb'; badgeBorder = '#fde68a';
+    } else if (row.statusType === 'hourly') {
+      badgeColor = '#0369a1'; badgeBg = '#f0f9ff'; badgeBorder = '#bae6fd';
     } else if (row.statusType === 'absent') {
       badgeColor = '#dc2626'; badgeBg = '#fef2f2'; badgeBorder = '#fecaca';
     } else if (row.statusType === 'travel') {
@@ -398,9 +413,10 @@ export async function generateWorkerPayrollCanvas(worker, dateRange, attendance,
   ctx.textAlign = 'left';
   ctx.fillText('TỔNG CỘNG', paddingX + 16, y + 25);
 
+  const totalDaysDisplay = formatDaysValueVi(totalWorkMinutes / STANDARD_WORK_MINUTES);
   ctx.fillStyle = '#0369a1';
   ctx.font = 'bold 12.5px "Plus Jakarta Sans", Arial, sans-serif';
-  ctx.fillText(`Tổng ngày công: ${totalWorkDays} công`, paddingX + 150, y + 25);
+  ctx.fillText(`Tổng ngày công: ${totalDaysDisplay} công`, paddingX + 150, y + 25);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#0f766e';
