@@ -4754,4 +4754,706 @@ a:focus-visible {
   cursor: not-allowed;
 }
 
+/* =====================================================
+   Zalo Auto Attendance & Photo Evidence Styles
+   ===================================================== */
+
+.zalo-field-prefix {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #e0f2fe;
+  color: #0369a1;
+  font-size: 0.75rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.cell-zalo-inline,
+.cell-zalo-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.cell-zalo-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e0f2fe;
+  color: #0369a1;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.cell-photo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f0fdf4;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.att-evidence-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.att-evidence-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.att-evidence-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+
+.att-source-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.att-source-pill.is-auto {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.att-source-pill.is-manual {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.att-evidence-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.att-evidence-thumb {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1.5px solid #cbd5e1;
+  overflow: hidden;
+  background: #f8fafc;
+  cursor: pointer;
+}
+
+.att-evidence-thumb:hover {
+  border-color: var(--primary);
+}
+
+.att-evidence-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.att-evidence-tag {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Settings: Zalo Attendance Panel */
+.zalo-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.zalo-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.zalo-status-badge.is-online {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
+.zalo-status-badge.is-warning {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+
+.zalo-status-badge.is-danger {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+
+.zalo-status-badge.is-neutral {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+
+.zalo-meta-banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  margin-bottom: 16px;
+}
+
+.zalo-watcher-box {
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  background: var(--surface, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.zalo-watcher-info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.zalo-kv-label {
+  display: block;
+  font-size: 0.78rem;
+  color: #475569;
+  margin-bottom: 3px;
+}
+
+.zalo-kv-val {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+}
+
+.zalo-watcher-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.zalo-error-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 0.85rem;
+}
+
+.zalo-qr-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #fffbeb;
+  border: 1.5px solid #fcd34d;
+}
+
+.zalo-qr-image {
+  width: 176px;
+  height: 176px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  object-fit: contain;
+}
+
+.zalo-qr-copy {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.zalo-qr-copy strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.95rem;
+  color: #78350f;
+  margin-bottom: 6px;
+}
+
+.zalo-qr-copy p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #78350f;
+  line-height: 1.45;
+}
+
+.zalo-mode-fieldset {
+  border: none;
+  margin: 0 0 16px 0;
+  padding: 0;
+}
+
+.zalo-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.zalo-mode-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 44px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1.5px solid #cbd5e1;
+  background: var(--surface, #ffffff);
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.zalo-mode-card:hover {
+  background: #f8fafc;
+}
+
+.zalo-mode-card.is-selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+}
+
+.zalo-radio-input {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid #94a3b8;
+  background: #ffffff;
+  cursor: pointer;
+}
+
+.zalo-radio-input:checked {
+  border: 6px solid var(--primary);
+}
+
+.zalo-mode-card-body {
+  min-width: 0;
+}
+
+.zalo-mode-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.zalo-mode-card-body p {
+  margin: 4px 0 0 0;
+  font-size: 0.82rem;
+  color: #475569;
+  line-height: 1.4;
+}
+
+.zalo-group-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 16px;
+  align-items: end;
+}
+
+@media (min-width: 760px) {
+  .zalo-group-form {
+    grid-template-columns: minmax(0, 1fr) 160px 160px;
+  }
+}
+
+.zalo-group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.zalo-chips-caption {
+  font-size: 0.78rem;
+  color: #475569;
+}
+
+.zalo-group-chip {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.zalo-group-chip.is-active {
+  background: #ccfbf1;
+  border-color: var(--primary);
+  color: #0f766e;
+  font-weight: 600;
+}
+
+.zalo-switch-list {
+  border-top: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e8f0;
+  margin-bottom: 18px;
+}
+
+.zalo-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+}
+
+.zalo-switch-row + .zalo-switch-row {
+  border-top: 1px solid #f1f5f9;
+}
+
+.zalo-switch-copy {
+  min-width: 0;
+}
+
+.zalo-switch-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.zalo-switch-desc {
+  margin: 3px 0 0 0;
+  font-size: 0.83rem;
+  color: #475569;
+  line-height: 1.4;
+}
+
+.zalo-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 44px;
+  height: 24px;
+  padding: 2px;
+  border-radius: 999px;
+  border: none;
+  background: #94a3b8;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 150ms ease;
+}
+
+.zalo-switch::before {
+  content: '';
+  position: absolute;
+  inset: -10px;
+}
+
+.zalo-switch.is-on {
+  background: var(--primary);
+}
+
+.zalo-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.25);
+}
+
+.zalo-switch-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  transition: transform 150ms ease;
+}
+
+.zalo-switch.is-on .zalo-switch-thumb {
+  transform: translateX(20px);
+}
+
+.zalo-unmatched-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.zalo-unmatched-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 4px 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.zalo-unmatched-head span {
+  font-size: 0.84rem;
+  color: #475569;
+}
+
+.zalo-unmatched-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  font-size: 0.875rem;
+  color: #475569;
+}
+
+.zalo-unmatched-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.zalo-unmatched-card {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  align-items: flex-start;
+}
+
+.zalo-thumb-btn {
+  width: 72px;
+  height: 72px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  overflow: hidden;
+  flex-shrink: 0;
+  cursor: pointer;
+  background: #f8fafc;
+}
+
+.zalo-thumb-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.zalo-unmatched-info {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.zalo-unmatched-sender {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.zalo-unmatched-sender strong {
+  font-size: 0.95rem;
+  color: #0f172a;
+}
+
+.zalo-session-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #334155;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.zalo-unmatched-caption {
+  margin: 0;
+  font-size: 0.84rem;
+  color: #475569;
+}
+
+.zalo-unmatched-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.zalo-picker-wrap {
+  position: relative;
+  min-width: 190px;
+  flex: 1 1 190px;
+}
+
+.zalo-worker-select-btn {
+  min-height: 44px;
+}
+
+@media (min-width: 768px) {
+  .zalo-worker-select-btn {
+    min-height: 40px;
+  }
+}
+
+.zalo-alias-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 4px;
+  font-size: 0.85rem;
+  color: #1e293b;
+  cursor: pointer;
+}
+
+.zalo-alias-checkbox input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.zalo-activity-log {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.zalo-activity-log ul {
+  margin: 6px 0 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.zalo-activity-log li {
+  display: flex;
+  gap: 10px;
+  font-size: 0.82rem;
+  color: #475569;
+}
+
+.zalo-activity-log li span:first-child {
+  color: #475569;
+  flex-shrink: 0;
+}
+
+.zalo-lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1600;
+  background: rgba(15, 23, 42, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.zalo-lightbox-card {
+  position: relative;
+  max-width: min(92vw, 760px);
+  max-height: 90vh;
+  background: #ffffff;
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.zalo-lightbox-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid #e2e8f0;
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.zalo-lightbox-img {
+  max-width: 100%;
+  max-height: 75vh;
+  border-radius: 10px;
+  object-fit: contain;
+  background: #0f172a;
+}
+
+.zalo-lightbox-meta {
+  font-size: 0.86rem;
+  color: #334155;
+  line-height: 1.45;
+}
+
 

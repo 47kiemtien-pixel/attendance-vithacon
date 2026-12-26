@@ -84,6 +84,7 @@ const Workers = () => {
     return list.filter((worker) => {
       return [
         worker.name,
+        worker.zaloNames,
         worker.phone,
         worker.cccd,
         worker.bankAccount,

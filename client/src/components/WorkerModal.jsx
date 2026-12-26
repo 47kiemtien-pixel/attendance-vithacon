@@ -37,6 +37,7 @@ const emptyForm = {
   dailyRate: '',
   phone: '',
   cccd: '',
+  zaloNames: '',
   status: 'working',
   bankBin: '',
   bankName: '',
@@ -70,6 +71,7 @@ const WorkerModal = ({
         name: worker.name || '',
         phone: worker.phone || '',
         cccd: worker.cccd || '',
+        zaloNames: worker.zaloNames || '',
         dailyRate: worker.dailyRate || '',
         status: worker.status || 'working',
         bankBin: worker.bankBin || '',
@@ -136,6 +138,7 @@ const WorkerModal = ({
         name: formData.name.trim(),
         phone: formData.phone.trim(),
         cccd: formData.cccd.trim(),
+        zaloNames: (formData.zaloNames || '').trim(),
         dailyRate: parseVndAmount(formData.dailyRate),
         status: formData.status || 'working',
         bankBin: hasAccount ? (formData.bankBin || '') : '',
@@ -373,6 +376,26 @@ const WorkerModal = ({
                     placeholder="012345678912"
                   />
                 </div>
+              </div>
+
+              <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                <label className="form-label" style={{ fontWeight: '600', marginBottom: '6px' }}>
+                  Tên hiển thị / biệt danh trên Zalo
+                </label>
+                <div className="workers-input-shell" style={{ height: '44px' }}>
+                  <span className="zalo-field-prefix">Zalo</span>
+                  <input
+                    type="text"
+                    name="zaloNames"
+                    className="form-input workers-shell-input"
+                    value={formData.zaloNames || ''}
+                    onChange={handleInputChange}
+                    placeholder="Ví dụ: Hồng Cơ Khí, Nguyen Van Hong (cách nhau bởi dấu phẩy)"
+                  />
+                </div>
+                <small style={{ display: 'block', marginTop: '5px', color: 'var(--text-muted, #64748b)', fontSize: '0.8rem' }}>
+                  Dùng để tự động nhận diện ảnh gửi vào nhóm Zalo nếu tên nick khác tên trong bảng công.
+                </small>
               </div>
 
               <div className="form-group" style={{ gridColumn: '1 / -1' }}>

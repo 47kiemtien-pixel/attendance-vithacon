@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { getWorkers, getAttendance, saveAttendanceRecord, getSettings } from '../api';
+import { getWorkers, getAttendance, saveAttendanceRecord, getSettings, resolveServerAssetUrl } from '../api';
 import dayjs from 'dayjs';
 import { 
   CalendarCheck, ChevronLeft, ChevronRight, ChevronDown, X, User, 
-  Briefcase, MapPin, Wallet, Search, Clock, Utensils, RotateCcw
+  Briefcase, MapPin, Wallet, Search, Clock, Utensils, RotateCcw, Camera
 } from 'lucide-react';
 import CurrencyInput from './CurrencyInput';
 import { formatVndCurrency, parseVndAmount } from '../utils/currency';
@@ -139,6 +139,7 @@ const Attendance = () => {
   const [mobileSearchTerm, setMobileSearchTerm] = useState('');
   const [mobileStatusFilter, setMobileStatusFilter] = useState('all');
   const [quickSavingKey, setQuickSavingKey] = useState('');
+  const [lightboxPhoto, setLightboxPhoto] = useState(null);
   const [mobileDisplayMode, setMobileDisplayMode] = useState(() => {
     return localStorage.getItem('attendance_mobile_mode') || 'cards';
   });
@@ -285,7 +286,9 @@ const Attendance = () => {
 
     const handleDocKeyDown = (event) => {
       if (event.key !== 'Escape') return;
-      if (openClockField) {
+      if (lightboxPhoto) {
+        setLightboxPhoto(null);
+      } else if (openClockField) {
         setOpenClockField(null);
       } else if (openPresetMenu) {
         setOpenPresetMenu(false);
@@ -300,7 +303,7 @@ const Attendance = () => {
       document.removeEventListener('mousedown', handleDocMouseDown);
       document.removeEventListener('keydown', handleDocKeyDown);
     };
-  }, [isModalOpen, openClockField, openPresetMenu]);
+  }, [isModalOpen, openClockField, openPresetMenu, lightboxPhoto]);
 
   const openAttendanceModal = (worker, dayLabel, dateStr, overrideStatus = null) => {
     const record = getDayRecord(worker.id, dateStr);
@@ -621,7 +624,9 @@ const Attendance = () => {
         {
           checkIn: recordPayload.checkIn,
           checkOut: recordPayload.checkOut,
-          breakMinutes: recordPayload.breakMinutes
+          breakMinutes: recordPayload.breakMinutes,
+          source: 'manual',
+          ...(currentRecord?.photos !== undefined ? { photos: currentRecord.photos } : {})
         }
       );
       await fetchData();
@@ -671,6 +676,7 @@ const Attendance = () => {
         ...timeMeta
       });
 
+      const existingModalRecord = getDayRecord(selectedCell.worker.id, selectedCell.dateStr);
       await saveAttendanceRecord(
         selectedCell.dateStr,
         selectedCell.worker.id,
@@ -684,7 +690,9 @@ const Attendance = () => {
         {
           checkIn: recordPayload.checkIn,
           checkOut: recordPayload.checkOut,
-          breakMinutes: recordPayload.breakMinutes
+          breakMinutes: recordPayload.breakMinutes,
+          source: 'manual',
+          ...(existingModalRecord?.photos !== undefined ? { photos: existingModalRecord.photos } : {})
         }
       );
       await fetchData();
@@ -907,7 +915,7 @@ const Attendance = () => {
                       <span className={`mobile-status-pill status-${status ? status.toLowerCase() : 'empty'}`}>{statusLabel}</span>
                     </div>
 
-                    {(showMobileWorkTime || record?.location || record?.position || record?.note) && (
+                    {(showMobileWorkTime || record?.location || record?.position || record?.note || (record?.photos?.length > 0)) && (
                       <div className="mobile-attendance-details">
                         {showMobileWorkTime && (
                           <span className="tabular-nums">
@@ -920,6 +928,12 @@ const Attendance = () => {
                         {record?.location && <span><MapPin size={13} /> {record.location}</span>}
                         {record?.position && <span><Briefcase size={13} /> {record.position}</span>}
                         {record?.note && <span>{record.note}</span>}
+                        {Array.isArray(record?.photos) && record.photos.length > 0 && (
+                          <span className="cell-zalo-inline">
+                            {record?.source === 'zalo_auto' && <span className="cell-zalo-chip">Zalo</span>}
+                            <span className="cell-photo-chip"><Camera size={11} /> {record.photos.length} ảnh</span>
+                          </span>
+                        )}
                       </div>
                     )}
 
@@ -1008,6 +1022,8 @@ const Attendance = () => {
                       const workMinutes = getRecordWorkMinutes(record);
                       const earnedWage = calculateRecordWage(record, worker.dailyRate);
                       const isToday = item.iso === todayIso;
+                      const recordPhotos = Array.isArray(record?.photos) ? record.photos : [];
+                      const isZaloAuto = record?.source === 'zalo_auto';
                       const tone =
                         status === 'Hourly' ? 'hourly' :
                         status === 'Leave' ? 'leave' :
@@ -1051,6 +1067,14 @@ const Attendance = () => {
                                 {showWorkDetails && earnedWage > 0 && (
                                   <div className="cell-amount tabular-nums">
                                     {earnedWage.toLocaleString('vi-VN')}đ
+                                  </div>
+                                )}
+                                {(isZaloAuto || recordPhotos.length > 0) && (
+                                  <div className="cell-zalo-chips">
+                                    {isZaloAuto && <span className="cell-zalo-chip">Zalo</span>}
+                                    {recordPhotos.length > 0 && (
+                                      <span className="cell-photo-chip"><Camera size={10} /> {recordPhotos.length}</span>
+                                    )}
                                   </div>
                                 )}
                                 {record.note && (
@@ -1468,6 +1492,40 @@ const Attendance = () => {
                         />
                       </div>
                     </div>
+
+                    {(() => {
+                      const rec = getDayRecord(selectedCell.worker.id, selectedCell.dateStr);
+                      const recPhotos = Array.isArray(rec?.photos) ? rec.photos : [];
+                      if (!rec && recPhotos.length === 0) return null;
+                      if (recPhotos.length === 0 && rec?.source !== 'zalo_auto') return null;
+                      return (
+                        <div className="att-card-section att-evidence-card">
+                          <div className="att-evidence-head">
+                            <strong><Camera size={15} /> Ảnh báo cáo Zalo ({recPhotos.length})</strong>
+                            <span className={`att-source-pill ${rec?.source === 'zalo_auto' ? 'is-auto' : 'is-manual'}`}>
+                              {rec?.source === 'zalo_auto' ? 'Tự động chấm' : 'Đã chỉnh tay'}
+                            </span>
+                          </div>
+                          {recPhotos.length > 0 && (
+                            <div className="att-evidence-grid">
+                              {recPhotos.map((photo, idx) => (
+                                <button
+                                  key={photo.id || idx}
+                                  type="button"
+                                  className="att-evidence-thumb"
+                                  onClick={() => setLightboxPhoto({ ...photo, workerName: selectedCell.worker.name, dateStr: selectedCell.dateStr })}
+                                >
+                                  <img src={resolveServerAssetUrl(photo.url)} alt={`Ảnh ${idx + 1}`} />
+                                  <span className="att-evidence-tag tabular-nums">
+                                    {photo.session === 'morning' ? 'Sáng' : 'Chiều'} {photo.timeLabel || ''}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -1484,6 +1542,34 @@ const Attendance = () => {
                       rows={2}
                     />
                   </div>
+                  {(() => {
+                    const rec = getDayRecord(selectedCell.worker.id, selectedCell.dateStr);
+                    const recPhotos = Array.isArray(rec?.photos) ? rec.photos : [];
+                    if (recPhotos.length === 0) return null;
+                    return (
+                      <div className="att-card-section att-evidence-card">
+                        <div className="att-evidence-head">
+                          <strong><Camera size={15} /> Ảnh báo cáo Zalo ({recPhotos.length})</strong>
+                          <span className="att-source-pill is-manual">Đã chỉnh tay</span>
+                        </div>
+                        <div className="att-evidence-grid">
+                          {recPhotos.map((photo, idx) => (
+                            <button
+                              key={photo.id || idx}
+                              type="button"
+                              className="att-evidence-thumb"
+                              onClick={() => setLightboxPhoto({ ...photo, workerName: selectedCell.worker.name, dateStr: selectedCell.dateStr })}
+                            >
+                              <img src={resolveServerAssetUrl(photo.url)} alt={`Ảnh ${idx + 1}`} />
+                              <span className="att-evidence-tag tabular-nums">
+                                {photo.session === 'morning' ? 'Sáng' : 'Chiều'} {photo.timeLabel || ''}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>
@@ -1497,6 +1583,31 @@ const Attendance = () => {
                     ? `Lưu (${formatDaysValueVi(computedModalMinutes / STANDARD_WORK_MINUTES)} công)`
                     : 'Lưu lại'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {lightboxPhoto && (
+        <div className="zalo-lightbox-overlay" onClick={() => setLightboxPhoto(null)} role="dialog" aria-modal="true">
+          <div className="zalo-lightbox-card" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="zalo-lightbox-close"
+              onClick={() => setLightboxPhoto(null)}
+              aria-label="Đóng ảnh"
+            >
+              <X size={20} />
+            </button>
+            <img
+              src={resolveServerAssetUrl(lightboxPhoto.url)}
+              alt={`Ảnh chấm công ${lightboxPhoto.workerName || ''}`}
+              className="zalo-lightbox-img"
+            />
+            <div className="zalo-lightbox-meta">
+              <strong>{lightboxPhoto.workerName}</strong> · {lightboxPhoto.dateStr}{' '}
+              {lightboxPhoto.session === 'morning' ? 'Sáng' : 'Chiều'} {lightboxPhoto.timeLabel || ''}
+              {lightboxPhoto.senderName ? ` (Nick Zalo: ${lightboxPhoto.senderName})` : ''}
+              {lightboxPhoto.caption ? ` — ${lightboxPhoto.caption}` : ''}
             </div>
           </div>
         </div>

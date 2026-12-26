@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { getSettings, saveSettings, exportBackup, importBackup } from '../api';
 import { Settings, Plus, Trash2, Save, Download, Upload, Database, Landmark } from 'lucide-react';
 import CurrencyInput from './CurrencyInput';
+import ZaloAttendanceSettings from './ZaloAttendanceSettings';
 import { useToast } from './Toast';
 
 const normalizePreset = (preset) => ({
@@ -253,6 +254,8 @@ const SettingsComponent = () => {
           </div>
         </div>
       </section>
+
+      <ZaloAttendanceSettings />
 
       <section className="panel compact-panel" style={{ marginTop: '20px' }}>
         <div className="toolbar-row">

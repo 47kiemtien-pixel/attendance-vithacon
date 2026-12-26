@@ -70,8 +70,8 @@ function calculateDailyWage(dailyRate, workMinutes) {
 }
 
 function formatWorkDuration(workMinutes) {
-    const mins = normalizePositiveMinutes(workMinutes);
-    if (mins <= 0) return '0g';
+    const mins = Math.max(0, Math.round(Number(workMinutes || 0)));
+    if (!Number.isFinite(mins) || mins <= 0) return '0g';
     const h = Math.floor(mins / 60);
     const m = mins % 60;
     if (h > 0 && m > 0) return `${h}g ${m}p`;
@@ -89,6 +89,30 @@ function normalizeAttendanceRecord(record) {
 
     if (!workerId || !ATTENDANCE_STATUSES.has(status)) return null;
 
+    const rawPhotos = Array.isArray(record.photos) ? record.photos : [];
+    const seenPhotoKeys = new Set();
+    const photos = [];
+    for (const item of rawPhotos) {
+        if (!item || typeof item !== 'object') continue;
+        const url = normalizeText(item.url);
+        if (!url) continue;
+        const dedupKey = normalizeText(item.messageKey) || normalizeText(item.hash) || url;
+        if (seenPhotoKeys.has(dedupKey)) continue;
+        seenPhotoKeys.add(dedupKey);
+        photos.push({
+            id: normalizeText(item.id) || dedupKey,
+            url,
+            session: item.session === 'afternoon' ? 'afternoon' : 'morning',
+            capturedAt: normalizeText(item.capturedAt),
+            timeLabel: normalizeClockTime(item.timeLabel),
+            caption: normalizeText(item.caption),
+            senderName: normalizeText(item.senderName),
+            hash: normalizeText(item.hash),
+            messageKey: normalizeText(item.messageKey)
+        });
+        if (photos.length >= 20) break;
+    }
+
     const normalized = {
         workerId,
         status,
@@ -100,7 +124,9 @@ function normalizeAttendanceRecord(record) {
         position: '',
         location: '',
         note: normalizeText(record.note),
-        travelCost: 0
+        travelCost: 0,
+        source: record.source === 'zalo_auto' ? 'zalo_auto' : 'manual',
+        photos
     };
 
     if (WORK_DETAIL_STATUSES.has(status)) {

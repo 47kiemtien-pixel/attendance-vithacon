@@ -30,6 +30,7 @@ function resolveApiUrl() {
 }
 
 const API_URL = resolveApiUrl();
+export const getApiBaseUrl = () => API_URL;
 const apiClient = axios.create({
     baseURL: API_URL
 });
@@ -184,7 +185,9 @@ export const saveAttendanceRecord = async (
         position,
         location,
         note,
-        travelCost
+        travelCost,
+        source: timeDetails?.source || 'manual',
+        ...(timeDetails?.photos !== undefined ? { photos: timeDetails.photos } : {})
     });
     return response.data;
 };
@@ -348,5 +351,46 @@ export const exportBackup = async () => {
 
 export const importBackup = async (jsonData) => {
     const response = await apiClient.post('/restore', jsonData);
+    return response.data;
+};
+
+export const resolveServerAssetUrl = (assetPath) => {
+    const clean = String(assetPath || '').trim();
+    if (!clean) return '';
+    if (/^(https?:|data:|blob:)/i.test(clean)) return clean;
+    const base = getApiBaseUrl().replace(/\/+$/, '');
+    if (clean.startsWith('/api/')) {
+        return `${base}${clean.slice(4)}`;
+    }
+    return `${base.replace(/\/api$/, '')}${clean.startsWith('/') ? '' : '/'}${clean}`;
+};
+
+export const getZaloAttendanceStatus = async () => {
+    const response = await apiClient.get('/zalo-attendance/status');
+    return response.data;
+};
+
+export const saveZaloAttendanceConfig = async (config) => {
+    const response = await apiClient.post('/zalo-attendance/config', config);
+    return response.data;
+};
+
+export const sendZaloWatcherCommand = async (action) => {
+    const response = await apiClient.post('/zalo-attendance/command', { action });
+    return response.data;
+};
+
+export const getZaloUnmatchedPhotos = async () => {
+    const response = await apiClient.get('/zalo-attendance/unmatched');
+    return response.data;
+};
+
+export const assignZaloUnmatchedPhoto = async (id, payload) => {
+    const response = await apiClient.post(`/zalo-attendance/unmatched/${id}/assign`, payload);
+    return response.data;
+};
+
+export const deleteZaloUnmatchedPhoto = async (id) => {
+    const response = await apiClient.delete(`/zalo-attendance/unmatched/${id}`);
     return response.data;
 };

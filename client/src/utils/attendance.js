@@ -155,8 +155,8 @@ export function calculateRecordWage(record, fallbackDailyRate = 0) {
 }
 
 export function formatDurationVi(workMinutes) {
-  const mins = normalizeWorkMinutes(workMinutes);
-  if (mins <= 0) return '0g';
+  const mins = Math.max(0, Math.round(Number(workMinutes || 0)));
+  if (!Number.isFinite(mins) || mins <= 0) return '0g';
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   if (h > 0 && m > 0) return `${h}g ${m}p`;

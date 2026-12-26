@@ -40,60 +40,182 @@ async function createStore(options = {}) {
     return createJsonStore(dataDir);
 }
 
+const DOCX_PALETTE = {
+    teal: '0F766E',
+    tealDark: '0B5F58',
+    tealLight: 'E7F3F1',
+    tealBorder: '99F6E4',
+    ink: '0F172A',
+    slate: '475569',
+    muted: '64748B',
+    border: 'CBD5E1',
+    borderLight: 'E2E8F0',
+    rowAlt: 'F8FAFC',
+    white: 'FFFFFF',
+    mintGreen: '047857'
+};
+
+const DOCX_PAGE_PROPS = {
+    size: { width: 11906, height: 16838 }, // A4
+    margin: { top: 680, bottom: 680, left: 820, right: 820 }
+};
+
+const DOCX_CELL_MARGINS = { top: 80, bottom: 80, left: 100, right: 100 };
+const DOCX_CARD_MARGINS = { top: 110, bottom: 110, left: 150, right: 150 };
+
+function createSpacerParagraph(before = 120) {
+    return new Paragraph({
+        children: [new TextRun({ text: '', size: 2 })],
+        spacing: { before, after: 0, line: 24 }
+    });
+}
+
+const DOCX_NO_BORDERS = {
+    top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' }
+};
+
+function readPngDimensions(buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 24) return null;
+    if (buffer[0] !== 0x89 || buffer[1] !== 0x50 || buffer[2] !== 0x4E || buffer[3] !== 0x47) return null;
+    const width = buffer.readUInt32BE(16);
+    const height = buffer.readUInt32BE(20);
+    if (!width || !height) return null;
+    return { width, height };
+}
+
+function fitPngDimensions(buffer, maxWidth, maxHeight, fallbackWidth = maxWidth, fallbackHeight = maxHeight) {
+    const dims = readPngDimensions(buffer);
+    if (!dims) return { width: fallbackWidth, height: fallbackHeight };
+    const ratio = Math.min(maxWidth / dims.width, maxHeight / dims.height);
+    return {
+        width: Math.max(16, Math.round(dims.width * ratio)),
+        height: Math.max(16, Math.round(dims.height * ratio))
+    };
+}
+
+function createDocxImageRun(buffer, maxWidth, maxHeight) {
+    const dims = readPngDimensions(buffer);
+    if (!dims) return null;
+    const size = fitPngDimensions(buffer, maxWidth, maxHeight, maxWidth, maxHeight);
+    return new ImageRun({
+        data: buffer,
+        transformation: size,
+        type: 'png'
+    });
+}
+
+function formatDocxDays(totalMinutes) {
+    const rounded = Math.round((Number(totalMinutes || 0) / STANDARD_WORK_MINUTES) * 100) / 100;
+    return String(rounded).replace('.', ',');
+}
+
+function formatDocxVnd(amount) {
+    return `${Math.round(Number(amount || 0)).toLocaleString('vi-VN')} ₫`;
+}
+
+function getCompanyLogoBuffer() {
+    const logoPath = path.join(__dirname, '..', 'client', 'public', 'logo.png');
+    if (!fs.existsSync(logoPath)) return null;
+    try {
+        const buf = fs.readFileSync(logoPath);
+        return readPngDimensions(buf) ? buf : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function buildCompanyHeaderDocx(rightMeta = '') {
+    const logoBuf = getCompanyLogoBuffer();
+    const logoRun = logoBuf ? createDocxImageRun(logoBuf, 54, 54) : null;
+
+    const infoParagraphs = [
+        new Paragraph({
+            children: [new TextRun({ text: 'CÔNG TY TNHH CƠ KHÍ XÂY DỰNG THƯƠNG MẠI VIỆT THÀNH', bold: true, size: 22, color: DOCX_PALETTE.teal })],
+            spacing: { after: 30 }
+        }),
+        new Paragraph({
+            children: [new TextRun({ text: 'Địa chỉ: Milano ML127 KĐT Ecocity Premia, P. Tân An, Đắk Lắk', size: 17, color: DOCX_PALETTE.slate })],
+            spacing: { after: 20 }
+        }),
+        new Paragraph({
+            children: [
+                new TextRun({ text: 'Điện thoại: 0972 524 799  •  Email: vietthanh.me.con@gmail.com', size: 17, color: DOCX_PALETTE.slate }),
+                ...(rightMeta ? [new TextRun({ text: `   •   ${rightMeta}`, bold: true, size: 17, color: DOCX_PALETTE.teal })] : [])
+            ]
+        })
+    ];
+
+    const headerCells = [];
+    if (logoRun) {
+        headerCells.push(new TableCell({
+            width: { size: 12, type: WidthType.PERCENTAGE },
+            children: [new Paragraph({ children: [logoRun], alignment: AlignmentType.LEFT })],
+            verticalAlign: VerticalAlign.CENTER,
+            borders: DOCX_NO_BORDERS
+        }));
+    }
+    headerCells.push(new TableCell({
+        width: { size: logoRun ? 88 : 100, type: WidthType.PERCENTAGE },
+        children: infoParagraphs,
+        verticalAlign: VerticalAlign.CENTER,
+        borders: DOCX_NO_BORDERS
+    }));
+
+    return [
+        new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            borders: DOCX_NO_BORDERS,
+            rows: [new TableRow({ children: headerCells })]
+        }),
+        new Paragraph({
+            border: { bottom: { color: DOCX_PALETTE.teal, size: 10, style: BorderStyle.SINGLE } },
+            spacing: { before: 60, after: 150 }
+        })
+    ];
+}
+
 // DOCX Generation Logic
 async function buildWorkerReportChildren(worker, dateRange, attendance, options = {}) {
     if (!worker) throw new Error('Worker not found');
-    const logoPath = path.join(__dirname, '..', 'client', 'public', 'logo.png');
-    let logoImage = null;
-    if (fs.existsSync(logoPath)) {
-        logoImage = new ImageRun({
-            data: fs.readFileSync(logoPath),
-            transformation: { width: 55, height: 55 },
-        });
-    }
-
-    const navy = '1E3A8A';
-    const slate = '475569';
-    const borderGray = 'E2E8F0';
 
     const startDate = dayjs(dateRange.start);
     const endDate = dayjs(dateRange.end);
     const daysCount = endDate.diff(startDate, 'day') + 1;
     const vnDays = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
+    const rawWorkerId = String(worker.id || '1');
+    const codeNum = rawWorkerId.length > 4 ? rawWorkerId.slice(-4) : rawWorkerId.padStart(3, '0');
+    const docCode = `PL-${codeNum}/${endDate.format('MMYY')}`;
 
-    const headerTable = new Table({
-        width: { size: 100, type: WidthType.PERCENTAGE },
-        borders: { top: BorderStyle.NONE, bottom: BorderStyle.NONE, left: BorderStyle.NONE, right: BorderStyle.NONE, insideHorizontal: BorderStyle.NONE, insideVertical: BorderStyle.NONE },
-        rows: [
-            new TableRow({
-                children: [
-                    new TableCell({ width: { size: 15, type: WidthType.PERCENTAGE }, children: [new Paragraph({ children: [logoImage] })] }),
-                    new TableCell({
-                        width: { size: 85, type: WidthType.PERCENTAGE },
-                        children: [
-                            new Paragraph({ children: [new TextRun({ text: 'CÔNG TY TNHH CƠ KHÍ XÂY DỰNG THƯƠNG MẠI VIỆT THÀNH', bold: true, size: 22, color: navy })] }),
-                            new Paragraph({ children: [new TextRun({ text: 'Địa chỉ: Milano ML127 KĐT Ecocity Premia, P. Tân An, Đắk Lắk', size: 16, color: slate })] }),
-                            new Paragraph({ children: [new TextRun({ text: 'Điện thoại: 0972 524 799  |  Mail: vietthanh.me.con@gmail.com', size: 16, color: slate })] }),
-                        ],
-                        verticalAlign: VerticalAlign.CENTER,
-                    }),
-                ],
-            }),
-        ],
-    });
+    const colWidths = [19, 20, 14, 13, 17, 17];
+    const headerLabels = ['THỨ / NGÀY', 'ĐỊA ĐIỂM', 'TRẠNG THÁI', 'GIỜ LÀM', 'TIỀN CÔNG', 'GHI CHÚ'];
+    const headerAligns = [AlignmentType.LEFT, AlignmentType.LEFT, AlignmentType.CENTER, AlignmentType.CENTER, AlignmentType.RIGHT, AlignmentType.LEFT];
 
     const tableRows = [
         new TableRow({
-            children: [
-                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'THỨ / NGÀY', bold: true, color: 'FFFFFF' })], alignment: AlignmentType.CENTER })], shading: { fill: navy }, verticalAlign: VerticalAlign.CENTER }),
-                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'ĐỊA ĐIỂM', bold: true, color: 'FFFFFF' })], alignment: AlignmentType.CENTER })], shading: { fill: navy }, verticalAlign: VerticalAlign.CENTER }),
-                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'TRẠNG THÁI', bold: true, color: 'FFFFFF' })], alignment: AlignmentType.CENTER })], shading: { fill: navy }, verticalAlign: VerticalAlign.CENTER }),
-                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'LƯƠNG NGÀY', bold: true, color: 'FFFFFF' })], alignment: AlignmentType.CENTER })], shading: { fill: navy }, verticalAlign: VerticalAlign.CENTER }),
-                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'TIỀN CÔNG', bold: true, color: 'FFFFFF' })], alignment: AlignmentType.CENTER })], shading: { fill: navy }, verticalAlign: VerticalAlign.CENTER }),
-                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'GHI CHÚ', bold: true, color: 'FFFFFF' })], alignment: AlignmentType.CENTER })], shading: { fill: navy }, verticalAlign: VerticalAlign.CENTER }),
-            ],
-            height: { value: 500, rule: HeightRule.ATLEAST },
-        }),
+            tableHeader: true,
+            children: headerLabels.map((label, idx) => new TableCell({
+                width: { size: colWidths[idx], type: WidthType.PERCENTAGE },
+                children: [new Paragraph({
+                    children: [new TextRun({ text: label, bold: true, size: 17, color: DOCX_PALETTE.white })],
+                    alignment: headerAligns[idx]
+                })],
+                shading: { fill: DOCX_PALETTE.teal },
+                verticalAlign: VerticalAlign.CENTER,
+                margins: DOCX_CELL_MARGINS,
+                borders: {
+                    top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.teal, size: 4 },
+                    bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealDark, size: 6 },
+                    left: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.teal },
+                    right: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.teal }
+                }
+            })),
+            height: { value: 440, rule: HeightRule.ATLEAST }
+        })
     ];
 
     let totalWorkMinutes = 0;
@@ -103,59 +225,182 @@ async function buildWorkerReportChildren(worker, dateRange, attendance, options 
         const dayRec = attendance.find(a => a.date === d.format('YYYY-MM-DD'));
         const rec = dayRec?.records.find(r => String(r.workerId) === String(worker.id));
         let statusText = '-';
-        let statusColor = '64748B';
-        let dailyRateText = '-';
+        let statusColor = DOCX_PALETTE.muted;
+        let hoursText = '-';
         let wageText = '-';
+
         if (rec) {
-            const rate = Number(rec.dailyRate || 0);
+            const rate = Number(rec.dailyRate || worker.dailyRate || 0);
             const mins = getWorkMinutes(rec);
             let wage = 0;
             if (rec.status === 'Full') {
-                statusText = `CÔNG (${formatWorkDuration(mins)})`;
-                statusColor = '15803d';
+                statusText = 'ĐỦ CÔNG';
+                statusColor = DOCX_PALETTE.mintGreen;
+                hoursText = rec.checkIn && rec.checkOut ? `${rec.checkIn}–${rec.checkOut}` : formatWorkDuration(mins);
                 totalWorkMinutes += mins;
                 wage = calculateDailyWage(rate, mins);
-            }
-            else if (rec.status === 'Half') {
-                statusText = `1/2 CÔNG (${formatWorkDuration(mins)})`;
+            } else if (rec.status === 'Half') {
+                statusText = '1/2 CÔNG';
                 statusColor = 'B45309';
+                hoursText = rec.checkIn && rec.checkOut ? `${rec.checkIn}–${rec.checkOut}` : formatWorkDuration(mins);
                 totalWorkMinutes += mins;
                 wage = calculateDailyWage(rate, mins);
-            }
-            else if (rec.status === 'Hourly') {
-                statusText = formatWorkDuration(mins);
+            } else if (rec.status === 'Hourly') {
+                statusText = formatWorkDuration(mins).toUpperCase();
                 statusColor = '0369A1';
+                hoursText = rec.checkIn && rec.checkOut ? `${rec.checkIn}–${rec.checkOut}` : formatWorkDuration(mins);
                 totalWorkMinutes += mins;
                 wage = calculateDailyWage(rate, mins);
-            }
-            else if (rec.status === 'Holiday') { statusText = 'NGHỈ LỄ'; statusColor = 'B91C1C'; }
-            else if (rec.status === 'Leave') { statusText = 'PHÉP'; statusColor = '2563EB'; }
-            else if (rec.status === 'Absent') { statusText = 'NGHỈ'; statusColor = '991B1B'; }
-            else if (rec.status === 'Travel') { statusText = 'DI CHUYỂN'; statusColor = '7C3AED'; }
+            } else if (rec.status === 'Holiday') { statusText = 'NGHỈ LỄ'; statusColor = 'C2410C'; }
+            else if (rec.status === 'Leave') { statusText = 'PHÉP'; statusColor = '7E22CE'; }
+            else if (rec.status === 'Absent') { statusText = 'NGHỈ'; statusColor = 'B91C1C'; }
+            else if (rec.status === 'Travel') { statusText = 'DI CHUYỂN'; statusColor = '1D4ED8'; }
 
-            if (rate > 0) {
-                dailyRateText = `${rate.toLocaleString('vi-VN')}đ`;
-            }
             if (wage > 0) {
-                wageText = `${wage.toLocaleString('vi-VN')}đ`;
+                wageText = formatDocxVnd(wage);
                 totalWage += wage;
             }
         }
+
+        const rowFill = i % 2 === 1 ? DOCX_PALETTE.rowAlt : DOCX_PALETTE.white;
+        const rowBorders = {
+            left: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.borderLight },
+            right: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.borderLight },
+            top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.borderLight, size: 4 },
+            bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.borderLight, size: 4 }
+        };
+
         tableRows.push(new TableRow({
             children: [
-                new TableCell({ children: [new Paragraph({ text: `${vnDays[d.day()]} (${d.format('DD/MM')})` })], verticalAlign: VerticalAlign.CENTER, borders: { left: BorderStyle.NONE, right: BorderStyle.NONE, top: { style: BorderStyle.SINGLE, color: borderGray }, bottom: { style: BorderStyle.SINGLE, color: borderGray } } }),
-                new TableCell({ children: [new Paragraph({ text: rec?.location || '-', alignment: AlignmentType.CENTER })], verticalAlign: VerticalAlign.CENTER, borders: { left: BorderStyle.NONE, right: BorderStyle.NONE, top: { style: BorderStyle.SINGLE, color: borderGray }, bottom: { style: BorderStyle.SINGLE, color: borderGray } } }),
-                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: statusText, bold: true, color: statusColor })], alignment: AlignmentType.CENTER })], verticalAlign: VerticalAlign.CENTER, borders: { left: BorderStyle.NONE, right: BorderStyle.NONE, top: { style: BorderStyle.SINGLE, color: borderGray }, bottom: { style: BorderStyle.SINGLE, color: borderGray } } }),
-                new TableCell({ children: [new Paragraph({ text: dailyRateText, alignment: AlignmentType.CENTER })], verticalAlign: VerticalAlign.CENTER, borders: { left: BorderStyle.NONE, right: BorderStyle.NONE, top: { style: BorderStyle.SINGLE, color: borderGray }, bottom: { style: BorderStyle.SINGLE, color: borderGray } } }),
-                new TableCell({ children: [new Paragraph({ text: wageText, alignment: AlignmentType.CENTER })], verticalAlign: VerticalAlign.CENTER, borders: { left: BorderStyle.NONE, right: BorderStyle.NONE, top: { style: BorderStyle.SINGLE, color: borderGray }, bottom: { style: BorderStyle.SINGLE, color: borderGray } } }),
-                new TableCell({ children: [new Paragraph({ text: rec?.note || '-', alignment: AlignmentType.CENTER })], verticalAlign: VerticalAlign.CENTER, borders: { left: BorderStyle.NONE, right: BorderStyle.NONE, top: { style: BorderStyle.SINGLE, color: borderGray }, bottom: { style: BorderStyle.SINGLE, color: borderGray } } }),
+                new TableCell({
+                    width: { size: colWidths[0], type: WidthType.PERCENTAGE },
+                    children: [new Paragraph({ children: [new TextRun({ text: `${vnDays[d.day()]} (${d.format('DD/MM')})`, size: 18, color: DOCX_PALETTE.ink, bold: Boolean(rec) })] })],
+                    shading: { fill: rowFill }, verticalAlign: VerticalAlign.CENTER, margins: DOCX_CELL_MARGINS, borders: rowBorders
+                }),
+                new TableCell({
+                    width: { size: colWidths[1], type: WidthType.PERCENTAGE },
+                    children: [new Paragraph({ children: [new TextRun({ text: rec?.location || '-', size: 18, color: DOCX_PALETTE.slate })] })],
+                    shading: { fill: rowFill }, verticalAlign: VerticalAlign.CENTER, margins: DOCX_CELL_MARGINS, borders: rowBorders
+                }),
+                new TableCell({
+                    width: { size: colWidths[2], type: WidthType.PERCENTAGE },
+                    children: [new Paragraph({ children: [new TextRun({ text: statusText, bold: statusText !== '-', size: 17, color: statusColor })], alignment: AlignmentType.CENTER })],
+                    shading: { fill: rowFill }, verticalAlign: VerticalAlign.CENTER, margins: DOCX_CELL_MARGINS, borders: rowBorders
+                }),
+                new TableCell({
+                    width: { size: colWidths[3], type: WidthType.PERCENTAGE },
+                    children: [new Paragraph({ children: [new TextRun({ text: hoursText, size: 17, color: DOCX_PALETTE.slate })], alignment: AlignmentType.CENTER })],
+                    shading: { fill: rowFill }, verticalAlign: VerticalAlign.CENTER, margins: DOCX_CELL_MARGINS, borders: rowBorders
+                }),
+                new TableCell({
+                    width: { size: colWidths[4], type: WidthType.PERCENTAGE },
+                    children: [new Paragraph({ children: [new TextRun({ text: wageText, bold: wageText !== '-', size: 18, color: wageText !== '-' ? DOCX_PALETTE.teal : DOCX_PALETTE.muted })], alignment: AlignmentType.RIGHT })],
+                    shading: { fill: rowFill }, verticalAlign: VerticalAlign.CENTER, margins: DOCX_CELL_MARGINS, borders: rowBorders
+                }),
+                new TableCell({
+                    width: { size: colWidths[5], type: WidthType.PERCENTAGE },
+                    children: [new Paragraph({ children: [new TextRun({ text: rec?.note || '-', italics: Boolean(rec?.note), size: 17, color: DOCX_PALETTE.muted })] })],
+                    shading: { fill: rowFill }, verticalAlign: VerticalAlign.CENTER, margins: DOCX_CELL_MARGINS, borders: rowBorders
+                })
             ],
-            height: { value: 450, rule: HeightRule.ATLEAST },
+            height: { value: 330, rule: HeightRule.ATLEAST }
         }));
     }
 
-    const totalFull = Math.round((totalWorkMinutes / STANDARD_WORK_MINUTES) * 100) / 100;
+    const totalDaysLabel = formatDocxDays(totalWorkMinutes);
+    const totalDurationLabel = totalWorkMinutes > 0 ? ` (${formatWorkDuration(totalWorkMinutes)})` : '';
     const netSalary = totalWage;
+
+    const summaryCard = new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        borders: {
+            top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+            bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+            left: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+            right: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+            insideVertical: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.tealLight }
+        },
+        rows: [
+            new TableRow({
+                children: [
+                    new TableCell({
+                        width: { size: 58, type: WidthType.PERCENTAGE },
+                        shading: { fill: DOCX_PALETTE.tealLight },
+                        margins: DOCX_CARD_MARGINS,
+                        verticalAlign: VerticalAlign.CENTER,
+                        children: [
+                            new Paragraph({
+                                children: [
+                                    new TextRun({ text: 'Tổng ngày công quy đổi: ', size: 19, color: DOCX_PALETTE.slate }),
+                                    new TextRun({ text: `${totalDaysLabel} công${totalDurationLabel}`, bold: true, size: 20, color: DOCX_PALETTE.tealDark })
+                                ],
+                                spacing: { after: 40 }
+                            }),
+                            new Paragraph({
+                                children: [new TextRun({ text: 'Quy chuẩn: 1 ngày công = 8 tiếng làm việc thực tế', italics: true, size: 16, color: DOCX_PALETTE.slate })]
+                            })
+                        ]
+                    }),
+                    new TableCell({
+                        width: { size: 42, type: WidthType.PERCENTAGE },
+                        shading: { fill: DOCX_PALETTE.tealLight },
+                        margins: DOCX_CARD_MARGINS,
+                        verticalAlign: VerticalAlign.CENTER,
+                        children: [
+                            new Paragraph({
+                                children: [new TextRun({ text: 'TỔNG LƯƠNG THỰC NHẬN', bold: true, size: 17, color: DOCX_PALETTE.tealDark })],
+                                alignment: AlignmentType.RIGHT,
+                                spacing: { after: 30 }
+                            }),
+                            new Paragraph({
+                                children: [new TextRun({ text: formatDocxVnd(netSalary), bold: true, size: 30, color: DOCX_PALETTE.teal })],
+                                alignment: AlignmentType.RIGHT
+                            })
+                        ]
+                    })
+                ]
+            })
+        ]
+    });
+
+    // Worker 2-column identity card
+    const workerCardBorders = {
+        top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.border, size: 4 },
+        bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.border, size: 4 },
+        left: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.border, size: 4 },
+        right: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.border, size: 4 },
+        insideVertical: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.borderLight, size: 4 }
+    };
+    const workerInfoCard = new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        borders: workerCardBorders,
+        rows: [
+            new TableRow({
+                children: [
+                    new TableCell({
+                        width: { size: 52, type: WidthType.PERCENTAGE },
+                        shading: { fill: DOCX_PALETTE.rowAlt },
+                        margins: DOCX_CARD_MARGINS,
+                        children: [
+                            new Paragraph({ children: [new TextRun({ text: 'CÔNG NHÂN / NGƯỜI LAO ĐỘNG', bold: true, size: 16, color: DOCX_PALETTE.muted })], spacing: { after: 40 } }),
+                            new Paragraph({ children: [new TextRun({ text: worker.name.toUpperCase(), bold: true, size: 24, color: DOCX_PALETTE.ink })], spacing: { after: 40 } }),
+                            new Paragraph({ children: [new TextRun({ text: `${worker.phone || 'Chưa có SĐT'}  •  CCCD: ${worker.cccd || 'Chưa cập nhật'}`, size: 17, color: DOCX_PALETTE.slate })] })
+                        ]
+                    }),
+                    new TableCell({
+                        width: { size: 48, type: WidthType.PERCENTAGE },
+                        shading: { fill: DOCX_PALETTE.rowAlt },
+                        margins: DOCX_CARD_MARGINS,
+                        children: [
+                            new Paragraph({ children: [new TextRun({ text: 'ĐƠN GIÁ & HÌNH THỨC CHI TRẢ', bold: true, size: 16, color: DOCX_PALETTE.muted })], spacing: { after: 40 } }),
+                            new Paragraph({ children: [new TextRun({ text: `${formatDocxVnd(worker.dailyRate)} / ngày (8g)`, bold: true, size: 22, color: DOCX_PALETTE.teal })], spacing: { after: 40 } }),
+                            new Paragraph({ children: [new TextRun({ text: worker.bankAccount ? 'Thanh toán: Chuyển khoản VietQR' : 'Thanh toán: Tiền mặt trực tiếp', size: 17, color: DOCX_PALETTE.slate })] })
+                        ]
+                    })
+                ]
+            })
+        ]
+    });
 
     // Build VietQR and Payment Box
     let paymentSection = null;
@@ -175,77 +420,61 @@ async function buildWorkerReportChildren(worker, dateRange, attendance, options 
         }
 
         const bankLogoBuf = getBankLogoBuffer(worker.bankShortName || worker.bankBin || worker.bankCode || worker.bankName);
-
-        let qrImageRun = null;
-        if (qrBuffer) {
-            qrImageRun = new ImageRun({
-                data: qrBuffer,
-                transformation: { width: 220, height: 260 },
-            });
-        }
-
-        let bankLogoRun = null;
-        if (bankLogoBuf) {
-            bankLogoRun = new ImageRun({
-                data: bankLogoBuf,
-                transformation: { width: 75, height: 30 },
-            });
-        }
+        const qrImageRun = qrBuffer ? createDocxImageRun(qrBuffer, 145, 168) : null;
+        const bankLogoRun = bankLogoBuf ? createDocxImageRun(bankLogoBuf, 70, 24) : null;
 
         const infoCells = [
             new Paragraph({
-                children: [
-                    new TextRun({ text: 'THÔNG TIN CHUYỂN KHOẢN LƯƠNG', bold: true, size: 20, color: navy })
-                ],
-                spacing: { after: 100 }
+                children: [new TextRun({ text: 'THÔNG TIN CHUYỂN KHOẢN LƯƠNG', bold: true, size: 18, color: DOCX_PALETTE.teal })],
+                spacing: { after: 90 }
             }),
-            ...(bankLogoRun ? [new Paragraph({ children: [bankLogoRun], spacing: { after: 60 } })] : []),
+            ...(bankLogoRun ? [new Paragraph({ children: [bankLogoRun], spacing: { after: 70 } })] : []),
             new Paragraph({
                 children: [
-                    new TextRun({ text: 'Ngân hàng: ', size: 18, color: slate }),
-                    new TextRun({ text: `${worker.bankShortName ? worker.bankShortName + ' - ' : ''}${worker.bankName || ''}`, bold: true, size: 18, color: '000000' }),
+                    new TextRun({ text: 'Ngân hàng: ', size: 18, color: DOCX_PALETTE.slate }),
+                    new TextRun({ text: `${worker.bankShortName ? `${worker.bankShortName} - ` : ''}${worker.bankName || ''}`, bold: true, size: 18, color: DOCX_PALETTE.ink })
                 ],
-                spacing: { after: 50 }
-            }),
-            new Paragraph({
-                children: [
-                    new TextRun({ text: 'Số tài khoản (STK): ', size: 18, color: slate }),
-                    new TextRun({ text: worker.bankAccount, bold: true, size: 22, color: navy }),
-                ],
-                spacing: { after: 50 }
+                spacing: { after: 55 }
             }),
             new Paragraph({
                 children: [
-                    new TextRun({ text: 'Người thụ hưởng: ', size: 18, color: slate }),
-                    new TextRun({ text: worker.bankAccountHolder ? worker.bankAccountHolder.toUpperCase() : '-', bold: true, size: 18, color: '000000' }),
+                    new TextRun({ text: 'Số tài khoản: ', size: 18, color: DOCX_PALETTE.slate }),
+                    new TextRun({ text: worker.bankAccount, bold: true, size: 22, color: DOCX_PALETTE.teal })
                 ],
-                spacing: { after: 50 }
+                spacing: { after: 55 }
             }),
             new Paragraph({
                 children: [
-                    new TextRun({ text: 'Số tiền chuyển: ', size: 18, color: slate }),
-                    new TextRun({ text: `${netSalary.toLocaleString('vi-VN')}đ`, bold: true, size: 22, color: '15803D' }),
+                    new TextRun({ text: 'Người thụ hưởng: ', size: 18, color: DOCX_PALETTE.slate }),
+                    new TextRun({ text: worker.bankAccountHolder ? worker.bankAccountHolder.toUpperCase() : worker.name.toUpperCase(), bold: true, size: 18, color: DOCX_PALETTE.ink })
                 ],
-                spacing: { after: 50 }
+                spacing: { after: 55 }
             }),
             new Paragraph({
                 children: [
-                    new TextRun({ text: 'Nội dung CK: ', size: 16, color: slate }),
-                    new TextRun({ text: `Luong ${worker.name}`, italic: true, size: 16, color: slate }),
+                    new TextRun({ text: 'Số tiền chuyển: ', size: 18, color: DOCX_PALETTE.slate }),
+                    new TextRun({ text: formatDocxVnd(netSalary), bold: true, size: 21, color: DOCX_PALETTE.mintGreen })
                 ],
+                spacing: { after: 55 }
             }),
+            new Paragraph({
+                children: [
+                    new TextRun({ text: 'Nội dung CK: ', size: 17, color: DOCX_PALETTE.slate }),
+                    new TextRun({ text: `Luong ${worker.name}`, italics: true, size: 17, color: DOCX_PALETTE.slate })
+                ]
+            })
         ];
 
         const qrCellChildren = qrImageRun ? [
             new Paragraph({ children: [qrImageRun], alignment: AlignmentType.CENTER }),
             new Paragraph({
-                children: [new TextRun({ text: 'Quét mã VietQR chuyển khoản', italic: true, size: 15, color: slate })],
+                children: [new TextRun({ text: 'Quét mã VietQR để chuyển khoản', italics: true, size: 15, color: DOCX_PALETTE.muted })],
                 alignment: AlignmentType.CENTER,
-                spacing: { before: 50 }
+                spacing: { before: 60 }
             })
         ] : [
             new Paragraph({
-                children: [new TextRun({ text: 'Chưa có ảnh mã QR', italic: true, size: 16, color: slate })],
+                children: [new TextRun({ text: 'Chưa tải được ảnh QR\n(Vui lòng chuyển khoản theo STK bên trái)', italics: true, size: 16, color: DOCX_PALETTE.muted })],
                 alignment: AlignmentType.CENTER
             })
         ];
@@ -253,26 +482,28 @@ async function buildWorkerReportChildren(worker, dateRange, attendance, options 
         paymentSection = new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
             borders: {
-                top: { style: BorderStyle.SINGLE, color: 'CBD5E1', size: 4 },
-                bottom: { style: BorderStyle.SINGLE, color: 'CBD5E1', size: 4 },
-                left: { style: BorderStyle.SINGLE, color: 'CBD5E1', size: 4 },
-                right: { style: BorderStyle.SINGLE, color: 'CBD5E1', size: 4 },
-                insideHorizontal: BorderStyle.NONE,
-                insideVertical: { style: BorderStyle.SINGLE, color: 'E2E8F0', size: 2 }
+                top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.border, size: 4 },
+                bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.border, size: 4 },
+                left: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.border, size: 4 },
+                right: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.border, size: 4 },
+                insideHorizontal: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.white },
+                insideVertical: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.borderLight, size: 4 }
             },
             rows: [
                 new TableRow({
                     children: [
                         new TableCell({
-                            width: { size: 60, type: WidthType.PERCENTAGE },
+                            width: { size: 62, type: WidthType.PERCENTAGE },
                             children: infoCells,
-                            shading: { fill: 'F8FAFC' },
+                            shading: { fill: DOCX_PALETTE.rowAlt },
+                            margins: DOCX_CARD_MARGINS,
                             verticalAlign: VerticalAlign.CENTER
                         }),
                         new TableCell({
-                            width: { size: 40, type: WidthType.PERCENTAGE },
+                            width: { size: 38, type: WidthType.PERCENTAGE },
                             children: qrCellChildren,
-                            shading: { fill: 'FFFFFF' },
+                            shading: { fill: DOCX_PALETTE.white },
+                            margins: DOCX_CARD_MARGINS,
                             verticalAlign: VerticalAlign.CENTER
                         })
                     ]
@@ -280,137 +511,156 @@ async function buildWorkerReportChildren(worker, dateRange, attendance, options 
             ]
         });
     } else {
-        paymentSection = new Paragraph({
-            children: [new TextRun({ text: '* Ghi chú: Nhân viên chưa cập nhật tài khoản ngân hàng để chuyển lương.', italic: true, size: 16, color: slate })],
-            spacing: { before: 150 }
+        paymentSection = new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            borders: workerCardBorders,
+            rows: [
+                new TableRow({
+                    children: [
+                        new TableCell({
+                            shading: { fill: DOCX_PALETTE.rowAlt },
+                            margins: DOCX_CARD_MARGINS,
+                            children: [
+                                new Paragraph({
+                                    children: [
+                                        new TextRun({ text: 'Hình thức chi trả: TIỀN MẶT TRỰC TIẾP  —  ', bold: true, size: 18, color: DOCX_PALETTE.ink }),
+                                        new TextRun({ text: 'Công nhân chưa cập nhật tài khoản ngân hàng VietQR.', italics: true, size: 17, color: DOCX_PALETTE.muted })
+                                    ]
+                                })
+                            ]
+                        })
+                    ]
+                })
+            ]
         });
     }
 
     return [
         ...(options.pageBreakBefore ? [new Paragraph({ children: [new PageBreak()] })] : []),
-        headerTable,
-        new Paragraph({ border: { bottom: { color: navy, size: 6, style: BorderStyle.SINGLE } }, spacing: { after: 300 } }),
-        new Paragraph({ children: [new TextRun({ text: 'BẢNG CHẤM CÔNG CHI TIẾT', bold: true, size: 40, color: '111827' })], alignment: AlignmentType.CENTER, spacing: { before: 200, after: 100 } }),
+        ...buildCompanyHeaderDocx(docCode),
         new Paragraph({
-            children: [
-                new TextRun({ text: 'NHÂN VIÊN: ', size: 20, color: slate }),
-                new TextRun({ text: worker.name.toUpperCase(), bold: true, size: 20, color: '000000' }),
-                new TextRun({ text: '    |    MÃ THỢ: ', size: 20, color: slate }),
-                new TextRun({ text: `VH-${String(worker.id).padStart(3, '0')}`, bold: true, size: 20, color: '000000' }),
-            ],
+            children: [new TextRun({ text: 'PHIẾU THANH TOÁN TIỀN LƯƠNG CHI TIẾT', bold: true, size: 30, color: DOCX_PALETTE.ink })],
             alignment: AlignmentType.CENTER,
+            spacing: { after: 40 }
         }),
         new Paragraph({
-            children: [new TextRun({ text: `Kỳ báo cáo: Từ ${dayjs(dateRange.start).format('DD/MM/YYYY')} đến ${dayjs(dateRange.end).format('DD/MM/YYYY')}`, italic: true, size: 16, color: slate })],
+            children: [new TextRun({ text: `Kỳ lương: Từ ${startDate.format('DD/MM/YYYY')} đến ${endDate.format('DD/MM/YYYY')}`, italics: true, size: 18, color: DOCX_PALETTE.slate })],
             alignment: AlignmentType.CENTER,
-            spacing: { after: 400 },
+            spacing: { after: 150 }
         }),
+        workerInfoCard,
+        createSpacerParagraph(110),
         new Table({ rows: tableRows, width: { size: 100, type: WidthType.PERCENTAGE } }),
-        new Paragraph({ text: '', spacing: { before: 300 } }),
+        createSpacerParagraph(120),
+        summaryCard,
+        createSpacerParagraph(120),
+        paymentSection,
+        createSpacerParagraph(180),
         new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
-            borders: { top: BorderStyle.NONE, bottom: BorderStyle.NONE, left: BorderStyle.NONE, right: BorderStyle.NONE, insideHorizontal: BorderStyle.NONE, insideVertical: BorderStyle.NONE },
+            borders: DOCX_NO_BORDERS,
             rows: [
                 new TableRow({
                     children: [
-                        new TableCell({ 
+                        new TableCell({
+                            width: { size: 50, type: WidthType.PERCENTAGE },
                             children: [
-                                new Paragraph({
-                                    children: [
-                                        new TextRun({ text: 'Tổng số công: ', size: 20, color: slate }),
-                                        new TextRun({
-                                            text: totalWorkMinutes > 0 ? `${totalFull} (${formatWorkDuration(totalWorkMinutes)})` : `${totalFull}`,
-                                            bold: true,
-                                            size: 20,
-                                            color: navy
-                                        }),
-                                    ]
-                                }),
-                                new Paragraph({
-                                    children: [
-                                        new TextRun({ text: 'Tổng lương: ', size: 20, color: slate }),
-                                        new TextRun({ text: `${totalWage.toLocaleString('vi-VN')}đ`, bold: true, size: 20, color: navy }),
-                                    ]
-                                })
-                            ] 
+                                new Paragraph({ children: [new TextRun({ text: 'NGƯỜI LẬP PHIẾU', bold: true, size: 19, color: DOCX_PALETTE.ink })], alignment: AlignmentType.CENTER }),
+                                new Paragraph({ children: [new TextRun({ text: '(Ký và ghi rõ họ tên)', italics: true, size: 16, color: DOCX_PALETTE.muted })], alignment: AlignmentType.CENTER, spacing: { before: 24, after: 420 } })
+                            ]
                         }),
-                        new TableCell({ 
+                        new TableCell({
+                            width: { size: 50, type: WidthType.PERCENTAGE },
                             children: [
-                                new Paragraph({
-                                    children: [
-                                        new TextRun({ text: 'Thực nhận: ', bold: true, size: 22, color: slate }),
-                                        new TextRun({ text: `${netSalary.toLocaleString('vi-VN')}đ`, bold: true, size: 26, color: '15803d' }),
-                                    ],
-                                    alignment: AlignmentType.RIGHT,
-                                })
-                            ],
-                            verticalAlign: VerticalAlign.CENTER
-                        }),
+                                new Paragraph({ children: [new TextRun({ text: 'NGƯỜI NHẬN TIỀN LƯƠNG', bold: true, size: 19, color: DOCX_PALETTE.ink })], alignment: AlignmentType.CENTER }),
+                                new Paragraph({ children: [new TextRun({ text: '(Ký xác nhận đã nhận đủ tiền)', italics: true, size: 16, color: DOCX_PALETTE.muted })], alignment: AlignmentType.CENTER, spacing: { before: 24, after: 420 } })
+                            ]
+                        })
                     ]
                 })
             ]
-        }),
-        new Paragraph({ text: '', spacing: { before: 300 } }),
-        paymentSection,
-        new Paragraph({ text: '', spacing: { before: 500 } }),
-        new Table({
-            width: { size: 100, type: WidthType.PERCENTAGE },
-            borders: { top: BorderStyle.NONE, bottom: BorderStyle.NONE, left: BorderStyle.NONE, right: BorderStyle.NONE, insideHorizontal: BorderStyle.NONE, insideVertical: BorderStyle.NONE },
-            rows: [
-                new TableRow({
-                    children: [
-                        new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'NGƯỜI LẬP BIỂU', bold: true, size: 20 })], alignment: AlignmentType.CENTER })] }),
-                        new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'GIÁM ĐỐC XÁC NHẬN', bold: true, size: 20 })], alignment: AlignmentType.CENTER })] }),
-                    ],
-                }),
-                new TableRow({ children: [new TableCell({ children: [new Paragraph({ text: '', spacing: { before: 1200 } })] }), new TableCell({ children: [new Paragraph({ text: '', spacing: { before: 1200 } })] })] }),
-            ],
-        }),
+        })
     ];
 }
 
 async function buildWorkerReportDocx(worker, dateRange, attendance) {
     const children = await buildWorkerReportChildren(worker, dateRange, attendance);
     const doc = new Document({
-        styles: { default: { document: { run: { font: 'Arial', size: 20 } } } },
-        sections: [{ children }],
+        styles: { default: { document: { run: { font: 'Segoe UI', size: 19 } } } },
+        sections: [{ properties: { page: DOCX_PAGE_PROPS }, children }]
     });
     return await Packer.toBuffer(doc);
 }
 
 function buildWorkersSummaryChildren(workers, dateRange, attendance) {
-    let allWorkersWorkTotal = 0;
+    let allWorkersWorkMinutes = 0;
     let allWorkersWageTotal = 0;
+    const colWidths = [6, 16, 13, 16, 20, 12, 17];
+    const headers = ['STT', 'HỌ VÀ TÊN', 'NGÂN HÀNG', 'SỐ TÀI KHOẢN', 'TÊN THỤ HƯỞNG', 'SỐ CÔNG', 'TỔNG LƯƠNG'];
+    const hAligns = [AlignmentType.CENTER, AlignmentType.LEFT, AlignmentType.LEFT, AlignmentType.LEFT, AlignmentType.LEFT, AlignmentType.CENTER, AlignmentType.RIGHT];
+
     const rows = [
         new TableRow({
-            children: ['STT', 'HỌ VÀ TÊN', 'NGÂN HÀNG', 'SỐ TÀI KHOẢN', 'TÊN THỤ HƯỞNG', 'TỔNG CÔNG', 'TỔNG LƯƠNG'].map((text) => new TableCell({
+            tableHeader: true,
+            children: headers.map((text, idx) => new TableCell({
+                width: { size: colWidths[idx], type: WidthType.PERCENTAGE },
                 children: [new Paragraph({
-                    children: [new TextRun({ text, bold: true, color: 'FFFFFF' })],
-                    alignment: AlignmentType.CENTER,
+                    children: [new TextRun({ text, bold: true, size: 17, color: DOCX_PALETTE.white })],
+                    alignment: hAligns[idx]
                 })],
-                shading: { fill: '1E3A8A' },
+                shading: { fill: DOCX_PALETTE.teal },
                 verticalAlign: VerticalAlign.CENTER,
+                margins: DOCX_CELL_MARGINS,
+                borders: {
+                    top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.teal, size: 4 },
+                    bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealDark, size: 6 },
+                    left: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.teal },
+                    right: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.teal }
+                }
             })),
-        }),
+            height: { value: 440, rule: HeightRule.ATLEAST }
+        })
     ];
 
     workers.forEach((worker, index) => {
-        const { workTotal, wageTotal } = calculateWorkerReportTotals(worker, dateRange, attendance);
-        allWorkersWorkTotal += workTotal;
+        const { totalWorkMinutes, wageTotal } = calculateWorkerReportTotals(worker, dateRange, attendance);
+        allWorkersWorkMinutes += totalWorkMinutes;
         allWorkersWageTotal += wageTotal;
+        const rowFill = index % 2 === 1 ? DOCX_PALETTE.rowAlt : DOCX_PALETTE.white;
+        const rowBorders = {
+            left: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.borderLight },
+            right: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.borderLight },
+            top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.borderLight, size: 4 },
+            bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.borderLight, size: 4 }
+        };
+        const vals = [
+            String(index + 1),
+            worker.name,
+            worker.bankShortName || worker.bankName || '-',
+            worker.bankAccount || '-',
+            (worker.bankAccountHolder || '-').toUpperCase(),
+            formatDocxDays(totalWorkMinutes),
+            formatDocxVnd(wageTotal)
+        ];
+
         rows.push(new TableRow({
-            children: [
-                `${index + 1}`,
-                worker.name,
-                worker.bankShortName || worker.bankName || '-',
-                worker.bankAccount || '-',
-                (worker.bankAccountHolder || '-').toUpperCase(),
-                `${workTotal}`,
-                `${wageTotal.toLocaleString('vi-VN')}đ`,
-            ].map((text) => new TableCell({
-                children: [new Paragraph({ text, alignment: AlignmentType.CENTER })],
+            children: vals.map((text, idx) => new TableCell({
+                width: { size: colWidths[idx], type: WidthType.PERCENTAGE },
+                children: [new Paragraph({
+                    children: [new TextRun({
+                        text,
+                        bold: idx === 1 || idx === 6,
+                        size: 18,
+                        color: idx === 6 ? DOCX_PALETTE.teal : DOCX_PALETTE.ink
+                    })],
+                    alignment: hAligns[idx]
+                })],
+                shading: { fill: rowFill },
                 verticalAlign: VerticalAlign.CENTER,
+                margins: DOCX_CELL_MARGINS,
+                borders: rowBorders
             })),
+            height: { value: 330, rule: HeightRule.ATLEAST }
         }));
     });
 
@@ -418,46 +668,121 @@ function buildWorkersSummaryChildren(workers, dateRange, attendance) {
         children: [
             new TableCell({
                 columnSpan: 5,
+                shading: { fill: DOCX_PALETTE.tealLight },
+                margins: DOCX_CELL_MARGINS,
+                verticalAlign: VerticalAlign.CENTER,
+                borders: {
+                    top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+                    bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+                    left: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.tealLight },
+                    right: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.tealLight }
+                },
                 children: [new Paragraph({
-                    children: [new TextRun({ text: 'TỔNG CỘNG', bold: true })],
-                    alignment: AlignmentType.CENTER,
-                })],
+                    children: [new TextRun({ text: `TỔNG CỘNG (${workers.length} CÔNG NHÂN)`, bold: true, size: 18, color: DOCX_PALETTE.tealDark })],
+                    alignment: AlignmentType.LEFT
+                })]
             }),
             new TableCell({
+                shading: { fill: DOCX_PALETTE.tealLight },
+                margins: DOCX_CELL_MARGINS,
+                verticalAlign: VerticalAlign.CENTER,
+                borders: {
+                    top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+                    bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+                    left: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.tealLight },
+                    right: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.tealLight }
+                },
                 children: [new Paragraph({
-                    children: [new TextRun({ text: `${allWorkersWorkTotal}`, bold: true })],
-                    alignment: AlignmentType.CENTER,
-                })],
+                    children: [new TextRun({ text: `${formatDocxDays(allWorkersWorkMinutes)} công`, bold: true, size: 18, color: DOCX_PALETTE.ink })],
+                    alignment: AlignmentType.CENTER
+                })]
             }),
             new TableCell({
+                shading: { fill: DOCX_PALETTE.tealLight },
+                margins: DOCX_CELL_MARGINS,
+                verticalAlign: VerticalAlign.CENTER,
+                borders: {
+                    top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+                    bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+                    left: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.tealLight },
+                    right: { style: BorderStyle.NONE, size: 0, color: DOCX_PALETTE.tealLight }
+                },
                 children: [new Paragraph({
-                    children: [new TextRun({ text: `${allWorkersWageTotal.toLocaleString('vi-VN')}đ`, bold: true, color: '15803D' })],
-                    alignment: AlignmentType.CENTER,
-                })],
-            }),
+                    children: [new TextRun({ text: formatDocxVnd(allWorkersWageTotal), bold: true, size: 19, color: DOCX_PALETTE.teal })],
+                    alignment: AlignmentType.RIGHT
+                })]
+            })
         ],
+        height: { value: 420, rule: HeightRule.ATLEAST }
     }));
 
     return [
+        ...buildCompanyHeaderDocx(`${workers.length} công nhân`),
         new Paragraph({
-            children: [new TextRun({ text: 'BẢNG TỔNG HỢP LƯƠNG', bold: true, size: 36, color: '1E3A8A' })],
+            children: [new TextRun({ text: 'BẢNG TỔNG HỢP THANH TOÁN TIỀN LƯƠNG', bold: true, size: 32, color: DOCX_PALETTE.ink })],
             alignment: AlignmentType.CENTER,
-            spacing: { after: 160 },
+            spacing: { after: 60 }
         }),
         new Paragraph({
-            text: `Từ ${dayjs(dateRange.start).format('DD/MM/YYYY')} đến ${dayjs(dateRange.end).format('DD/MM/YYYY')}`,
+            children: [new TextRun({ text: `Kỳ lương: Từ ${dayjs(dateRange.start).format('DD/MM/YYYY')} đến ${dayjs(dateRange.end).format('DD/MM/YYYY')}`, italics: true, size: 18, color: DOCX_PALETTE.slate })],
             alignment: AlignmentType.CENTER,
-            spacing: { after: 400 },
+            spacing: { after: 240 }
         }),
         new Table({ rows, width: { size: 100, type: WidthType.PERCENTAGE } }),
-        new Paragraph({
-            children: [
-                new TextRun({ text: 'Tổng lương tất cả nhân công: ', bold: true, size: 24 }),
-                new TextRun({ text: `${allWorkersWageTotal.toLocaleString('vi-VN')}đ`, bold: true, size: 28, color: '15803D' }),
-            ],
-            alignment: AlignmentType.RIGHT,
-            spacing: { before: 400 },
+        new Paragraph({ text: '', spacing: { before: 220 } }),
+        new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            borders: {
+                top: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+                bottom: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+                left: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 },
+                right: { style: BorderStyle.SINGLE, color: DOCX_PALETTE.tealBorder, size: 6 }
+            },
+            rows: [
+                new TableRow({
+                    children: [
+                        new TableCell({
+                            shading: { fill: DOCX_PALETTE.tealLight },
+                            margins: DOCX_CARD_MARGINS,
+                            children: [
+                                new Paragraph({
+                                    children: [
+                                        new TextRun({ text: 'TỔNG CHI LƯƠNG TOÀN KỲ: ', bold: true, size: 20, color: DOCX_PALETTE.tealDark }),
+                                        new TextRun({ text: formatDocxVnd(allWorkersWageTotal), bold: true, size: 28, color: DOCX_PALETTE.teal })
+                                    ],
+                                    alignment: AlignmentType.RIGHT
+                                })
+                            ]
+                        })
+                    ]
+                })
+            ]
         }),
+        new Paragraph({ text: '', spacing: { before: 300 } }),
+        new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            borders: DOCX_NO_BORDERS,
+            rows: [
+                new TableRow({
+                    children: [
+                        new TableCell({
+                            width: { size: 50, type: WidthType.PERCENTAGE },
+                            children: [
+                                new Paragraph({ children: [new TextRun({ text: 'NGƯỜI LẬP BẢNG', bold: true, size: 19, color: DOCX_PALETTE.ink })], alignment: AlignmentType.CENTER }),
+                                new Paragraph({ children: [new TextRun({ text: '(Ký và ghi rõ họ tên)', italics: true, size: 16, color: DOCX_PALETTE.muted })], alignment: AlignmentType.CENTER, spacing: { before: 30 } })
+                            ]
+                        }),
+                        new TableCell({
+                            width: { size: 50, type: WidthType.PERCENTAGE },
+                            children: [
+                                new Paragraph({ children: [new TextRun({ text: 'DUYỆT CHI', bold: true, size: 19, color: DOCX_PALETTE.ink })], alignment: AlignmentType.CENTER }),
+                                new Paragraph({ children: [new TextRun({ text: '(Ký xác nhận)', italics: true, size: 16, color: DOCX_PALETTE.muted })], alignment: AlignmentType.CENTER, spacing: { before: 30 } })
+                            ]
+                        })
+                    ]
+                })
+            ]
+        })
     ];
 }
 
@@ -466,14 +791,14 @@ async function buildWorkersReportDocx(workers, dateRange, attendance) {
     const workerChildren = [];
     for (const worker of workers) {
         const children = await buildWorkerReportChildren(worker, dateRange, attendance, {
-            pageBreakBefore: true,
+            pageBreakBefore: true
         });
         workerChildren.push(...children);
     }
 
     const doc = new Document({
-        styles: { default: { document: { run: { font: 'Arial', size: 20 } } } },
-        sections: [{ children: [...summaryChildren, ...workerChildren] }],
+        styles: { default: { document: { run: { font: 'Segoe UI', size: 19 } } } },
+        sections: [{ properties: { page: DOCX_PAGE_PROPS }, children: [...summaryChildren, ...workerChildren] }]
     });
 
     return await Packer.toBuffer(doc);
@@ -683,13 +1008,21 @@ function setDownloadFilename(res, filename) {
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
 }
 
+const { registerZaloAttendanceRoutes } = require('./lib/zalo-attendance-routes');
+
 // Server Core
 async function createServer(options = {}) {
     const app = express();
     const port = Number(options.port || process.env.ATTENDANCE_SERVER_PORT || 5005);
-    const store = await createStore(options);
+    const dataDir = options.dataDir || path.join(__dirname, 'data');
+    const store = await createStore({ ...options, dataDir });
     app.use(cors());
-    app.use(bodyParser.json());
+    app.use(bodyParser.json({ limit: '15mb' }));
+    registerZaloAttendanceRoutes(app, {
+        store,
+        dataDir,
+        uploadsDir: options.uploadsDir || (options.dataDir ? path.join(options.dataDir, 'uploads', 'attendance-photos') : path.join(__dirname, 'uploads', 'attendance-photos'))
+    });
 
     // Banks & VietQR APIs
     const banksFilePath = path.join(__dirname, 'data', 'banks.json');
@@ -701,6 +1034,44 @@ async function createServer(options = {}) {
         const url = getVietQRImageUrl({ bin, accountNumber, amount, memo, accountName });
         const emv = generateVietQREmvCo({ bin, accountNumber, amount, memo });
         res.json({ url, emv });
+    });
+
+    app.get('/api/vietqr/image', async (req, res) => {
+        try {
+            const { bin, bankShortName, bankName, accountNumber, amount, memo, accountName } = req.query;
+            let resolvedBin = String(bin || '').trim();
+            if (!resolvedBin && (bankShortName || bankName)) {
+                const lookupKey = String(bankShortName || bankName).trim().toUpperCase();
+                const matched = banksData.find((b) =>
+                    String(b.shortName || '').trim().toUpperCase() === lookupKey
+                    || String(b.short_name || '').trim().toUpperCase() === lookupKey
+                    || String(b.code || '').trim().toUpperCase() === lookupKey
+                    || String(b.name || '').trim().toUpperCase() === lookupKey
+                );
+                if (matched?.bin) resolvedBin = String(matched.bin).trim();
+            }
+
+            const buffer = await getVietQRImageBuffer({
+                bin: resolvedBin,
+                accountNumber: String(accountNumber || '').trim(),
+                amount: Number(amount || 0),
+                memo: String(memo || ''),
+                accountName: String(accountName || ''),
+                bankCode: String(bankShortName || '')
+            });
+
+            if (!buffer) {
+                return res.status(404).end();
+            }
+
+            res.setHeader('Content-Type', 'image/png');
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+            res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+            return res.send(buffer);
+        } catch (err) {
+            console.error('VietQR image proxy error:', err);
+            return res.status(500).end();
+        }
     });
 
     app.post('/api/bank-lookup', async (req, res) => {
@@ -747,7 +1118,7 @@ async function createServer(options = {}) {
     app.get('/api/attendance', async (req, res) => res.json(await store.getAttendance()));
     app.post('/api/attendance', async (req, res) => res.json(await store.replaceAttendanceForDate(req.body.date, req.body.records)));
     app.post('/api/attendance/record', async (req, res) => {
-        const { date, workerId, status, dailyRate, workMinutes, checkIn, checkOut, breakMinutes, position, location, note, travelCost } = req.body;
+        const { date, workerId, status, dailyRate, workMinutes, checkIn, checkOut, breakMinutes, position, location, note, travelCost, source, photos } = req.body;
         const result = await store.upsertAttendanceRecord(date, workerId, {
             status,
             dailyRate,
@@ -758,7 +1129,9 @@ async function createServer(options = {}) {
             position,
             location,
             note,
-            travelCost
+            travelCost,
+            source: source === 'zalo_auto' ? 'zalo_auto' : 'manual',
+            ...(photos !== undefined ? { photos } : {})
         });
         res.json(result || { success: true });
     });

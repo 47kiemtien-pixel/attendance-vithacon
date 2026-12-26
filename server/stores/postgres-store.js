@@ -7,6 +7,7 @@ const {
     normalizeAttendanceEntries,
     normalizeAttendanceRecord
 } = require('./attendance-normalizer');
+const { mergeZaloAttendanceConfig } = require('./zalo-attendance');
 
 const ATTENDANCE_STATUS_CHECK = Array.from(ATTENDANCE_STATUSES)
     .map((status) => `'${status}'`)
@@ -57,11 +58,11 @@ async function createPostgresStore(options = {}) {
 
     async function insertAttendanceRecord(client, date, record) {
         const normalizedRecord = normalizeAttendanceRecord(record);
-        if (!normalizedRecord) return;
+        if (!normalizedRecord) return null;
 
         await client.query(
-            `INSERT INTO attendance_records (attendance_date, worker_id, status, daily_rate, work_minutes, check_in, check_out, break_minutes, position, location, note, travel_cost)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+            `INSERT INTO attendance_records (attendance_date, worker_id, status, daily_rate, work_minutes, check_in, check_out, break_minutes, position, location, note, travel_cost, source, photos)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)`,
             [
                 date,
                 normalizedRecord.workerId,
@@ -74,9 +75,12 @@ async function createPostgresStore(options = {}) {
                 normalizedRecord.position,
                 normalizedRecord.location,
                 normalizedRecord.note,
-                normalizedRecord.travelCost
+                normalizedRecord.travelCost,
+                normalizedRecord.source || 'manual',
+                JSON.stringify(normalizedRecord.photos || [])
             ]
         );
+        return normalizedRecord;
     }
 
     async function ensureSchema() {
@@ -95,6 +99,7 @@ async function createPostgresStore(options = {}) {
                 bank_bin TEXT DEFAULT '',
                 bank_account TEXT DEFAULT '',
                 bank_account_holder TEXT DEFAULT '',
+                zalo_names TEXT DEFAULT '',
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
@@ -113,9 +118,28 @@ async function createPostgresStore(options = {}) {
                 location TEXT DEFAULT '',
                 note TEXT DEFAULT '',
                 travel_cost INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'manual',
+                photos JSONB NOT NULL DEFAULT '[]'::jsonb,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 UNIQUE (attendance_date, worker_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS zalo_unmatched_photos (
+                id TEXT PRIMARY KEY,
+                sender_name TEXT DEFAULT '',
+                date_str TEXT NOT NULL,
+                session TEXT NOT NULL DEFAULT 'morning',
+                time_label TEXT DEFAULT '',
+                captured_at TEXT DEFAULT '',
+                caption TEXT DEFAULT '',
+                photo_url TEXT NOT NULL,
+                photo_hash TEXT DEFAULT '',
+                message_key TEXT DEFAULT '',
+                group_name TEXT DEFAULT '',
+                candidates JSONB NOT NULL DEFAULT '[]'::jsonb,
+                reason TEXT DEFAULT 'no_match',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
 
             CREATE TABLE IF NOT EXISTS preset_jobs (
@@ -159,6 +183,9 @@ async function createPostgresStore(options = {}) {
             await query('ALTER TABLE workers ADD COLUMN IF NOT EXISTS bank_bin TEXT DEFAULT \'\'');
             await query('ALTER TABLE workers ADD COLUMN IF NOT EXISTS bank_account TEXT DEFAULT \'\'');
             await query('ALTER TABLE workers ADD COLUMN IF NOT EXISTS bank_account_holder TEXT DEFAULT \'\'');
+            await query('ALTER TABLE workers ADD COLUMN IF NOT EXISTS zalo_names TEXT DEFAULT \'\'');
+            await query('ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT \'manual\'');
+            await query('ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS photos JSONB NOT NULL DEFAULT \'[]\'::jsonb');
         } catch (e) {
             console.error('Migration error:', e);
         }
@@ -232,7 +259,7 @@ async function createPostgresStore(options = {}) {
         const rows = (await query(
             `SELECT attendance_date::text AS attendance_date,
                     worker_id, status, daily_rate, work_minutes, check_in, check_out, break_minutes,
-                    position, location, note, travel_cost
+                    position, location, note, travel_cost, source, photos
              FROM attendance_records
              ORDER BY attendance_date ASC, worker_id ASC`
         )).rows;
@@ -259,7 +286,9 @@ async function createPostgresStore(options = {}) {
                 position: row.position || '',
                 location: row.location || '',
                 note: row.note || '',
-                travelCost: Number(row.travel_cost || 0)
+                travelCost: Number(row.travel_cost || 0),
+                source: row.source || 'manual',
+                photos: Array.isArray(row.photos) ? row.photos : []
             });
 
             if (normalizedRecord) {
@@ -280,7 +309,7 @@ async function createPostgresStore(options = {}) {
         async getWorkers() {
             const result = await query(
                 `SELECT id, name, phone, cccd, position, location, daily_rate, status,
-                        bank_name, bank_short_name, bank_bin, bank_account, bank_account_holder
+                        bank_name, bank_short_name, bank_bin, bank_account, bank_account_holder, zalo_names
                  FROM workers
                  ORDER BY created_at ASC, id ASC`
             );
@@ -298,15 +327,16 @@ async function createPostgresStore(options = {}) {
                 bankShortName: row.bank_short_name || '',
                 bankBin: row.bank_bin || '',
                 bankAccount: row.bank_account || '',
-                bankAccountHolder: row.bank_account_holder || ''
+                bankAccountHolder: row.bank_account_holder || '',
+                zaloNames: row.zalo_names || ''
             }));
         },
         async createWorker(workerData) {
             const id = workerData.id || crypto.randomUUID();
             await query(
                 `INSERT INTO workers (id, name, phone, cccd, position, location, daily_rate, status,
-                                     bank_name, bank_short_name, bank_bin, bank_account, bank_account_holder)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+                                     bank_name, bank_short_name, bank_bin, bank_account, bank_account_holder, zalo_names)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
                 [
                     id,
                     workerData.name || '',
@@ -320,7 +350,8 @@ async function createPostgresStore(options = {}) {
                     workerData.bankShortName || '',
                     workerData.bankBin || '',
                     workerData.bankAccount || '',
-                    workerData.bankAccountHolder || ''
+                    workerData.bankAccountHolder || '',
+                    workerData.zaloNames || ''
                 ]
             );
 
@@ -333,7 +364,8 @@ async function createPostgresStore(options = {}) {
                 bankShortName: workerData.bankShortName || '',
                 bankBin: workerData.bankBin || '',
                 bankAccount: workerData.bankAccount || '',
-                bankAccountHolder: workerData.bankAccountHolder || ''
+                bankAccountHolder: workerData.bankAccountHolder || '',
+                zaloNames: workerData.zaloNames || ''
             };
         },
         async updateWorker(id, workerData) {
@@ -351,10 +383,11 @@ async function createPostgresStore(options = {}) {
                      bank_bin = $11,
                      bank_account = $12,
                      bank_account_holder = $13,
+                     zalo_names = $14,
                      updated_at = NOW()
                  WHERE id = $1
                  RETURNING id, name, phone, cccd, position, location, daily_rate, status,
-                           bank_name, bank_short_name, bank_bin, bank_account, bank_account_holder`,
+                           bank_name, bank_short_name, bank_bin, bank_account, bank_account_holder, zalo_names`,
                 [
                     id,
                     workerData.name || '',
@@ -368,7 +401,8 @@ async function createPostgresStore(options = {}) {
                     workerData.bankShortName || '',
                     workerData.bankBin || '',
                     workerData.bankAccount || '',
-                    workerData.bankAccountHolder || ''
+                    workerData.bankAccountHolder || '',
+                    workerData.zaloNames || ''
                 ]
             );
 
@@ -388,7 +422,8 @@ async function createPostgresStore(options = {}) {
                 bankShortName: row.bank_short_name || '',
                 bankBin: row.bank_bin || '',
                 bankAccount: row.bank_account || '',
-                bankAccountHolder: row.bank_account_holder || ''
+                bankAccountHolder: row.bank_account_holder || '',
+                zaloNames: row.zalo_names || ''
             };
         },
         async deleteWorker(id) {
@@ -423,6 +458,7 @@ async function createPostgresStore(options = {}) {
 
             return {
                 ...appConfig,
+                zaloAttendance: mergeZaloAttendanceConfig(appConfig.zaloAttendance),
                 presetJobs: result.rows.map((row) => ({
                     id: row.id,
                     name: row.name || buildPresetName(row),
@@ -437,11 +473,25 @@ async function createPostgresStore(options = {}) {
             const { presetJobs: _, ...restSettings } = settings || {};
 
             await transaction(async (client) => {
+                let existingConfig = {};
+                const existingRes = await client.query(`SELECT value FROM app_settings WHERE key = 'app_config'`);
+                if (existingRes.rows.length > 0 && existingRes.rows[0].value) {
+                    existingConfig = existingRes.rows[0].value;
+                }
+                const nextZaloConfig = restSettings.zaloAttendance !== undefined
+                    ? mergeZaloAttendanceConfig(restSettings.zaloAttendance, existingConfig.zaloAttendance)
+                    : mergeZaloAttendanceConfig(existingConfig.zaloAttendance);
+                const mergedAppConfig = {
+                    ...existingConfig,
+                    ...restSettings,
+                    zaloAttendance: nextZaloConfig
+                };
+
                 await client.query(
                     `INSERT INTO app_settings (key, value)
                      VALUES ('app_config', $1)
                      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-                    [JSON.stringify(restSettings)]
+                    [JSON.stringify(mergedAppConfig)]
                 );
                 await client.query('DELETE FROM preset_jobs');
                 for (const preset of presetJobs) {
@@ -462,11 +512,39 @@ async function createPostgresStore(options = {}) {
             // Đồng bộ ra file data/settings.json để các module phụ trợ đọc
             try {
                 const settingsPath = path.join(dataDir, 'settings.json');
-                fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
+                const currentFull = await this.getSettings();
+                fs.writeFileSync(settingsPath, JSON.stringify(currentFull, null, 2), 'utf8');
             } catch (e) {}
         },
         async getAttendance() {
             return groupAttendanceRows();
+        },
+        async getAttendanceRecord(date, workerId) {
+            const res = await query(
+                `SELECT worker_id, status, daily_rate, work_minutes, check_in, check_out, break_minutes,
+                        position, location, note, travel_cost, source, photos
+                 FROM attendance_records
+                 WHERE attendance_date = $1 AND worker_id = $2
+                 LIMIT 1`,
+                [date, String(workerId)]
+            );
+            if (res.rowCount === 0) return null;
+            const row = res.rows[0];
+            return normalizeAttendanceRecord({
+                workerId: row.worker_id,
+                status: row.status,
+                dailyRate: Number(row.daily_rate || 0),
+                workMinutes: Number(row.work_minutes || 0),
+                checkIn: row.check_in || '',
+                checkOut: row.check_out || '',
+                breakMinutes: Number(row.break_minutes || 0),
+                position: row.position || '',
+                location: row.location || '',
+                note: row.note || '',
+                travelCost: Number(row.travel_cost || 0),
+                source: row.source || 'manual',
+                photos: Array.isArray(row.photos) ? row.photos : []
+            });
         },
         async replaceAttendanceForDate(date, records) {
             await transaction(async (client) => {
@@ -477,14 +555,118 @@ async function createPostgresStore(options = {}) {
             });
         },
         async upsertAttendanceRecord(date, workerId, recordData) {
-            await transaction(async (client) => {
+            return await transaction(async (client) => {
+                const existingRes = await client.query(
+                    'SELECT photos FROM attendance_records WHERE attendance_date = $1 AND worker_id = $2 LIMIT 1',
+                    [date, String(workerId)]
+                );
+                const existingPhotos = existingRes.rowCount > 0 && Array.isArray(existingRes.rows[0].photos)
+                    ? existingRes.rows[0].photos
+                    : [];
+                const mergedRecord = {
+                    workerId,
+                    ...recordData,
+                    photos: recordData?.photos !== undefined ? recordData.photos : existingPhotos
+                };
+
                 await client.query(
                     'DELETE FROM attendance_records WHERE attendance_date = $1 AND worker_id = $2',
                     [date, String(workerId)]
                 );
 
-                await insertAttendanceRecord(client, date, { workerId, ...recordData });
+                return await insertAttendanceRecord(client, date, mergedRecord);
             });
+        },
+        async getZaloUnmatched() {
+            const res = await query(
+                `SELECT id, sender_name, date_str, session, time_label, captured_at, caption,
+                        photo_url, photo_hash, message_key, group_name, candidates, reason, created_at
+                 FROM zalo_unmatched_photos
+                 ORDER BY created_at DESC
+                 LIMIT 100`
+            );
+            return res.rows.map((row) => ({
+                id: row.id,
+                senderName: row.sender_name || '',
+                dateStr: row.date_str,
+                session: row.session || 'morning',
+                timeLabel: row.time_label || '',
+                capturedAt: row.captured_at || '',
+                caption: row.caption || '',
+                photoUrl: row.photo_url,
+                hash: row.photo_hash || '',
+                messageKey: row.message_key || '',
+                groupName: row.group_name || '',
+                candidates: Array.isArray(row.candidates) ? row.candidates : [],
+                reason: row.reason || 'no_match',
+                createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at || '')
+            }));
+        },
+        async getZaloUnmatchedById(id) {
+            const res = await query(
+                `SELECT id, sender_name, date_str, session, time_label, captured_at, caption,
+                        photo_url, photo_hash, message_key, group_name, candidates, reason, created_at
+                 FROM zalo_unmatched_photos WHERE id = $1 LIMIT 1`,
+                [String(id)]
+            );
+            if (res.rowCount === 0) return null;
+            const row = res.rows[0];
+            return {
+                id: row.id,
+                senderName: row.sender_name || '',
+                dateStr: row.date_str,
+                session: row.session || 'morning',
+                timeLabel: row.time_label || '',
+                capturedAt: row.captured_at || '',
+                caption: row.caption || '',
+                photoUrl: row.photo_url,
+                hash: row.photo_hash || '',
+                messageKey: row.message_key || '',
+                groupName: row.group_name || '',
+                candidates: Array.isArray(row.candidates) ? row.candidates : [],
+                reason: row.reason || 'no_match',
+                createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at || '')
+            };
+        },
+        async addZaloUnmatched(item) {
+            const dup = await query(
+                `SELECT id, sender_name, date_str, photo_url
+                 FROM zalo_unmatched_photos
+                 WHERE ($1 <> '' AND message_key = $1)
+                    OR ($2 <> '' AND photo_hash = $2 AND date_str = $3)
+                 LIMIT 1`,
+                [String(item.messageKey || ''), String(item.hash || ''), String(item.dateStr || '')]
+            );
+            if (dup.rowCount > 0) {
+                return { added: false, item: dup.rows[0] };
+            }
+            const id = String(item.id || crypto.randomUUID());
+            await query(
+                `INSERT INTO zalo_unmatched_photos (
+                    id, sender_name, date_str, session, time_label, captured_at, caption,
+                    photo_url, photo_hash, message_key, group_name, candidates, reason
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)`,
+                [
+                    id,
+                    item.senderName || '',
+                    item.dateStr,
+                    item.session || 'morning',
+                    item.timeLabel || '',
+                    item.capturedAt || '',
+                    item.caption || '',
+                    item.photoUrl,
+                    item.hash || '',
+                    item.messageKey || '',
+                    item.groupName || '',
+                    JSON.stringify(Array.isArray(item.candidates) ? item.candidates : []),
+                    item.reason || 'no_match'
+                ]
+            );
+            return { added: true, item: { id, ...item } };
+        },
+        async removeZaloUnmatched(id) {
+            const res = await query('DELETE FROM zalo_unmatched_photos WHERE id = $1', [String(id)]);
+            return res.rowCount > 0;
         },
         async getBackup() {
             return {
@@ -506,8 +688,8 @@ async function createPostgresStore(options = {}) {
                 for (const worker of workers) {
                     await client.query(
                         `INSERT INTO workers (id, name, phone, cccd, position, location, daily_rate, status,
-                                             bank_name, bank_short_name, bank_bin, bank_account, bank_account_holder)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+                                             bank_name, bank_short_name, bank_bin, bank_account, bank_account_holder, zalo_names)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
                         [
                             String(worker.id),
                             worker.name || '',
@@ -521,7 +703,8 @@ async function createPostgresStore(options = {}) {
                             worker.bankShortName || '',
                             worker.bankBin || '',
                             worker.bankAccount || '',
-                            worker.bankAccountHolder || ''
+                            worker.bankAccountHolder || '',
+                            worker.zaloNames || ''
                         ]
                     );
                 }

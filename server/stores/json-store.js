@@ -6,24 +6,27 @@ const {
     normalizeAttendanceRecord,
     normalizeAttendanceRecords
 } = require('./attendance-normalizer');
+const { mergeZaloAttendanceConfig } = require('./zalo-attendance');
 
 function ensureDataStore(dataDir) {
     const workersFile = path.join(dataDir, 'workers.json');
     const attendanceFile = path.join(dataDir, 'attendance.json');
     const settingsFile = path.join(dataDir, 'settings.json');
     const usersFile = path.join(dataDir, 'users.json');
+    const zaloUnmatchedFile = path.join(dataDir, 'zalo-unmatched.json');
 
     if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
     if (!fs.existsSync(workersFile)) fs.writeFileSync(workersFile, JSON.stringify([]));
     if (!fs.existsSync(attendanceFile)) fs.writeFileSync(attendanceFile, JSON.stringify([]));
     if (!fs.existsSync(settingsFile)) fs.writeFileSync(settingsFile, JSON.stringify({ presetJobs: [] }));
     if (!fs.existsSync(usersFile)) fs.writeFileSync(usersFile, JSON.stringify([]));
+    if (!fs.existsSync(zaloUnmatchedFile)) fs.writeFileSync(zaloUnmatchedFile, JSON.stringify([]));
 
-    return { workersFile, attendanceFile, settingsFile, usersFile };
+    return { workersFile, attendanceFile, settingsFile, usersFile, zaloUnmatchedFile };
 }
 
 function createJsonStore(dataDir) {
-    const { workersFile, attendanceFile, settingsFile, usersFile } = ensureDataStore(dataDir);
+    const { workersFile, attendanceFile, settingsFile, usersFile, zaloUnmatchedFile } = ensureDataStore(dataDir);
 
     const readData = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
     const writeData = (file, data) => fs.writeFileSync(file, JSON.stringify(data, null, 2));
@@ -45,12 +48,13 @@ function createJsonStore(dataDir) {
                 bankShortName: worker.bankShortName || '',
                 bankBin: worker.bankBin || '',
                 bankAccount: worker.bankAccount || '',
-                bankAccountHolder: worker.bankAccountHolder || ''
+                bankAccountHolder: worker.bankAccountHolder || '',
+                zaloNames: worker.zaloNames || ''
             }));
         },
         async createWorker(workerData) {
             const workers = readData(workersFile);
-            const newWorker = { id: Date.now().toString(), ...workerData };
+            const newWorker = { id: Date.now().toString(), zaloNames: '', ...workerData };
             workers.push(newWorker);
             writeData(workersFile, workers);
             return newWorker;
@@ -72,10 +76,21 @@ function createJsonStore(dataDir) {
             return true;
         },
         async getSettings() {
-            return readData(settingsFile);
+            const current = readData(settingsFile);
+            return {
+                ...current,
+                zaloAttendance: mergeZaloAttendanceConfig(current?.zaloAttendance)
+            };
         },
         async saveSettings(settings) {
-            writeData(settingsFile, settings);
+            const current = readData(settingsFile);
+            const mergedZalo = settings?.zaloAttendance !== undefined
+                ? mergeZaloAttendanceConfig(settings.zaloAttendance, current?.zaloAttendance)
+                : mergeZaloAttendanceConfig(current?.zaloAttendance);
+            writeData(settingsFile, {
+                ...(settings || {}),
+                zaloAttendance: mergedZalo
+            });
         },
         async getAttendance() {
             const attendance = readData(attendanceFile);
@@ -106,14 +121,55 @@ function createJsonStore(dataDir) {
                 attendance.push(dayRecord);
             }
 
+            const existing = dayRecord.records.find((record) => String(record.workerId) === normalizedWorkerId);
+            const existingPhotos = Array.isArray(existing?.photos) ? existing.photos : [];
             dayRecord.records = dayRecord.records.filter((record) => String(record.workerId) !== normalizedWorkerId);
 
-            const normalizedRecord = normalizeAttendanceRecord({ workerId: normalizedWorkerId, ...recordData });
+            const normalizedRecord = normalizeAttendanceRecord({
+                workerId: normalizedWorkerId,
+                ...recordData,
+                photos: recordData?.photos !== undefined ? recordData.photos : existingPhotos
+            });
             if (normalizedRecord) {
                 dayRecord.records.push(normalizedRecord);
             }
 
             writeData(attendanceFile, attendance);
+            return normalizedRecord;
+        },
+        async getAttendanceRecord(date, workerId) {
+            const attendance = await this.getAttendance();
+            const dayRecord = attendance.find((entry) => entry.date === date);
+            return dayRecord?.records.find((r) => String(r.workerId) === String(workerId)) || null;
+        },
+        async getZaloUnmatched() {
+            return readData(zaloUnmatchedFile);
+        },
+        async getZaloUnmatchedById(id) {
+            const list = readData(zaloUnmatchedFile);
+            return list.find((item) => String(item.id) === String(id)) || null;
+        },
+        async addZaloUnmatched(item) {
+            const list = readData(zaloUnmatchedFile);
+            const dup = list.find((entry) =>
+                (item.messageKey && entry.messageKey === item.messageKey)
+                || (item.hash && entry.hash === item.hash && entry.dateStr === item.dateStr)
+            );
+            if (dup) return { added: false, item: dup };
+            const entry = {
+                id: String(item.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
+                ...item,
+                createdAt: item.createdAt || new Date().toISOString()
+            };
+            const next = [entry, ...list].slice(0, 100);
+            writeData(zaloUnmatchedFile, next);
+            return { added: true, item: entry };
+        },
+        async removeZaloUnmatched(id) {
+            const list = readData(zaloUnmatchedFile);
+            const next = list.filter((item) => String(item.id) !== String(id));
+            writeData(zaloUnmatchedFile, next);
+            return next.length !== list.length;
         },
         async getBackup() {
             return {
