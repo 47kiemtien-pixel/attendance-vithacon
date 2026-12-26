@@ -5456,4 +5456,88 @@ a:focus-visible {
   line-height: 1.45;
 }
 
+.cell-verify-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.att-evidence-log {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed #e2e8f0;
+}
+
+.att-evidence-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: #334155;
+}
+
+.att-verify-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.att-verify-pill.is-matched {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.att-verify-pill.is-delayed {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.att-verify-pill.is-mismatch {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.att-verify-pill.is-missing {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.zalo-unmatched-card.is-mismatch {
+  border-color: #fca5a5;
+  background: #fffafa;
+}
+
+.zalo-reason-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.zalo-reason-pill.is-mismatch {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.zalo-reason-pill.is-unmatched {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.zalo-target-date-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 

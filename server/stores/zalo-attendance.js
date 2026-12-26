@@ -271,7 +271,17 @@ function computeCachAAttendance({ existingRecord = null, worker, photo }) {
         caption: photo.caption || '',
         senderName: photo.senderName || '',
         hash: photo.hash || '',
-        messageKey: photo.messageKey || ''
+        messageKey: photo.messageKey || '',
+        watermarkDateStr: photo.watermarkDateStr || '',
+        watermarkTimeLabel: photo.watermarkTimeLabel || '',
+        sendDateStr: photo.sendDateStr || '',
+        sendTimeLabel: photo.sendTimeLabel || '',
+        diffMinutes: photo.diffMinutes !== null && photo.diffMinutes !== undefined && Number.isFinite(Number(photo.diffMinutes))
+            ? Math.round(Number(photo.diffMinutes))
+            : null,
+        verificationStatus: photo.verificationStatus || '',
+        verificationNote: photo.verificationNote || '',
+        appHint: photo.appHint || ''
     }].slice(-20);
 
     // Chấm linh hoạt: nếu quản lý đã chỉnh tay bản ghi (source !== 'zalo_auto'), chỉ gắn thêm ảnh làm bằng chứng, KHÔNG ghi đè công/lương.
@@ -389,6 +399,132 @@ function formatZaloBotReplyMessage({ worker, dateStr, result, photo }) {
     return `📸 Đã lưu thêm ảnh chiều${timePart} cho ${workerName} ngày ${vnDate} (Nửa công 4g).`;
 }
 
+function formatVnDateShort(dateStr) {
+    const [y, m, d] = String(dateStr || '').split('-');
+    return d && m && y ? `${d}/${m}/${y}` : String(dateStr || '');
+}
+
+function formatDiffDurationVi(minutesAbs) {
+    const m = Math.max(0, Math.round(Number(minutesAbs || 0)));
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    if (h > 0 && rem > 0) return `${h}g ${rem}p`;
+    if (h > 0) return `${h}g`;
+    return `${rem}p`;
+}
+
+function parseVietnamEpochMs(dateStr, timeLabel) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) return null;
+    const [hh, mm] = String(timeLabel || '00:00').split(':').map(Number);
+    if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
+    const ts = new Date(`${dateStr}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00+07:00`).getTime();
+    return Number.isNaN(ts) ? null : ts;
+}
+
+function compareWatermarkAndSendTime({ sendClockInfo, watermark = {}, morningCutoffHour = 12, delayedThresholdMinutes = 45 }) {
+    const sendDateStr = sendClockInfo.dateStr;
+    const sendTimeLabel = sendClockInfo.timeLabel;
+    const cutoff = Number.isFinite(Number(morningCutoffHour)) ? Number(morningCutoffHour) : 12;
+
+    const wmDateStr = String(watermark?.watermarkDateStr || '').trim();
+    const wmTimeLabel = String(watermark?.watermarkTimeLabel || '').trim();
+    const appHint = String(watermark?.appHint || '').trim();
+
+    if (!watermark?.detected || (!wmDateStr && !wmTimeLabel)) {
+        return {
+            effectiveDateStr: sendDateStr,
+            effectiveTimeLabel: sendTimeLabel,
+            effectiveSession: sendClockInfo.session,
+            watermarkDateStr: '',
+            watermarkTimeLabel: '',
+            sendDateStr,
+            sendTimeLabel,
+            diffMinutes: null,
+            verificationStatus: 'no_watermark',
+            verificationNote: 'Không thấy watermark thời gian trên ảnh — dùng giờ gửi Zalo',
+            requiresReview: false,
+            appHint
+        };
+    }
+
+    const resolvedWmDate = wmDateStr || sendDateStr;
+    const resolvedWmTime = wmTimeLabel || sendTimeLabel;
+    const wmHour = Number(resolvedWmTime.split(':')[0] || 0);
+    const wmSession = wmHour < cutoff ? 'morning' : 'afternoon';
+
+    const sendMs = parseVietnamEpochMs(sendDateStr, sendTimeLabel);
+    const wmMs = parseVietnamEpochMs(resolvedWmDate, resolvedWmTime);
+    const diffMinutes = (sendMs !== null && wmMs !== null) ? Math.round((sendMs - wmMs) / 60000) : null;
+
+    if (resolvedWmDate !== sendDateStr) {
+        return {
+            effectiveDateStr: sendDateStr,
+            effectiveTimeLabel: sendTimeLabel,
+            effectiveSession: sendClockInfo.session,
+            watermarkDateStr: resolvedWmDate,
+            watermarkTimeLabel: resolvedWmTime,
+            sendDateStr,
+            sendTimeLabel,
+            diffMinutes,
+            verificationStatus: 'date_mismatch',
+            verificationNote: `Lệch ngày: Ảnh chụp ${formatVnDateShort(resolvedWmDate)} (${resolvedWmTime}) nhưng gửi Zalo ${formatVnDateShort(sendDateStr)} (${sendTimeLabel})`,
+            requiresReview: true,
+            appHint
+        };
+    }
+
+    if (diffMinutes !== null && diffMinutes < -15) {
+        return {
+            effectiveDateStr: sendDateStr,
+            effectiveTimeLabel: sendTimeLabel,
+            effectiveSession: sendClockInfo.session,
+            watermarkDateStr: resolvedWmDate,
+            watermarkTimeLabel: resolvedWmTime,
+            sendDateStr,
+            sendTimeLabel,
+            diffMinutes,
+            verificationStatus: 'time_ahead',
+            verificationNote: `Giờ trên ảnh (${resolvedWmTime}) lớn hơn giờ gửi Zalo (${sendTimeLabel}) ${formatDiffDurationVi(-diffMinutes)}`,
+            requiresReview: true,
+            appHint
+        };
+    }
+
+    if (diffMinutes !== null && diffMinutes > delayedThresholdMinutes) {
+        return {
+            effectiveDateStr: resolvedWmDate,
+            effectiveTimeLabel: resolvedWmTime,
+            effectiveSession: wmSession,
+            watermarkDateStr: resolvedWmDate,
+            watermarkTimeLabel: resolvedWmTime,
+            sendDateStr,
+            sendTimeLabel,
+            diffMinutes,
+            verificationStatus: 'delayed_send',
+            verificationNote: `Chụp ${resolvedWmTime} · Gửi bù Zalo ${sendTimeLabel} (trễ ${formatDiffDurationVi(diffMinutes)})`,
+            requiresReview: false,
+            appHint
+        };
+    }
+
+    return {
+        effectiveDateStr: resolvedWmDate,
+        effectiveTimeLabel: resolvedWmTime,
+        effectiveSession: wmSession,
+        watermarkDateStr: resolvedWmDate,
+        watermarkTimeLabel: resolvedWmTime,
+        sendDateStr,
+        sendTimeLabel,
+        diffMinutes,
+        verificationStatus: 'matched',
+        verificationNote: diffMinutes !== null && Math.abs(diffMinutes) > 2
+            ? `Chụp ${resolvedWmTime} · Gửi Zalo ${sendTimeLabel} (${diffMinutes > 0 ? '+' : ''}${diffMinutes}p)`
+            : `Khớp giờ chụp & gửi (${resolvedWmTime})`,
+        requiresReview: false,
+        appHint
+    };
+}
+
 module.exports = {
     DEFAULT_ZALO_ATTENDANCE_CONFIG,
     normalizeViSearchText,
@@ -397,6 +533,7 @@ module.exports = {
     resolveEffectiveTargetGroup,
     matchWorkerByZaloSender,
     getVietnamClockInfo,
+    compareWatermarkAndSendTime,
     computeCachAAttendance,
     formatZaloBotReplyMessage
 };

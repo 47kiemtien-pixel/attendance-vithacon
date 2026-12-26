@@ -108,7 +108,17 @@ function normalizeAttendanceRecord(record) {
             caption: normalizeText(item.caption),
             senderName: normalizeText(item.senderName),
             hash: normalizeText(item.hash),
-            messageKey: normalizeText(item.messageKey)
+            messageKey: normalizeText(item.messageKey),
+            watermarkDateStr: normalizeText(item.watermarkDateStr),
+            watermarkTimeLabel: normalizeClockTime(item.watermarkTimeLabel),
+            sendDateStr: normalizeText(item.sendDateStr),
+            sendTimeLabel: normalizeClockTime(item.sendTimeLabel),
+            diffMinutes: item.diffMinutes !== null && item.diffMinutes !== undefined && Number.isFinite(Number(item.diffMinutes))
+                ? Math.round(Number(item.diffMinutes))
+                : null,
+            verificationStatus: normalizeText(item.verificationStatus),
+            verificationNote: normalizeText(item.verificationNote),
+            appHint: normalizeText(item.appHint)
         });
         if (photos.length >= 20) break;
     }

@@ -9,9 +9,11 @@ const {
     normalizeViSearchText,
     matchWorkerByZaloSender,
     getVietnamClockInfo,
+    compareWatermarkAndSendTime,
     computeCachAAttendance,
     formatZaloBotReplyMessage
 } = require('../stores/zalo-attendance');
+const { extractWatermarkFromImage } = require('./watermark-ocr');
 const { sendZaloGroupNotification } = require('./zalo-bot-notifier');
 
 const MAX_DECODED_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -251,7 +253,10 @@ function registerZaloAttendanceRoutes(app, { store, dataDir, uploadsDir }) {
                 messageKey = '',
                 imageBase64 = '',
                 dateStr: requestedDateStr = '',
-                skipBotReply = false
+                skipBotReply = false,
+                skipOcr = false,
+                watermarkOverride = null,
+                allowMismatchAuto = false
             } = req.body || {};
 
             const decoded = decodeBase64Image(imageBase64);
@@ -262,12 +267,12 @@ function registerZaloAttendanceRoutes(app, { store, dataDir, uploadsDir }) {
             const settings = await store.getSettings();
             const zaloConfig = mergeZaloAttendanceConfig(settings?.zaloAttendance);
             const clockInfo = getVietnamClockInfo(capturedAt, zaloConfig.morningCutoffHour);
-            const effectiveDateStr = /^\d{4}-\d{2}-\d{2}$/.test(String(requestedDateStr || ''))
+            const sendDateStr = /^\d{4}-\d{2}-\d{2}$/.test(String(requestedDateStr || ''))
                 ? String(requestedDateStr)
                 : clockInfo.dateStr;
 
             const hash = crypto.createHash('sha256').update(decoded.buffer).digest('hex');
-            const filename = `${effectiveDateStr}-${hash.slice(0, 16)}.${decoded.ext}`;
+            const filename = `${sendDateStr}-${hash.slice(0, 16)}.${decoded.ext}`;
             const filePath = path.join(resolvedUploadsDir, filename);
             if (!fs.existsSync(filePath)) {
                 fs.writeFileSync(filePath, decoded.buffer);
@@ -278,16 +283,35 @@ function registerZaloAttendanceRoutes(app, { store, dataDir, uploadsDir }) {
             const cleanGroup = String(groupName || '').trim();
             const cleanMessageKey = String(messageKey || '').trim();
 
+            const watermark = (watermarkOverride && typeof watermarkOverride === 'object')
+                ? watermarkOverride
+                : (skipOcr ? { detected: false } : await extractWatermarkFromImage(filePath));
+
+            const comparison = compareWatermarkAndSendTime({
+                sendClockInfo: { ...clockInfo, dateStr: sendDateStr },
+                watermark,
+                morningCutoffHour: zaloConfig.morningCutoffHour
+            });
+
+            const effectiveDateStr = comparison.effectiveDateStr;
             const photoItem = {
                 id: `${effectiveDateStr}-${hash.slice(0, 12)}`,
                 url: photoUrl,
-                session: clockInfo.session,
-                capturedAt: clockInfo.isoUtc,
-                timeLabel: clockInfo.timeLabel,
+                session: comparison.effectiveSession,
+                capturedAt: watermark?.watermarkCapturedAt || clockInfo.isoUtc,
+                timeLabel: comparison.effectiveTimeLabel,
                 caption: cleanCaption,
                 senderName: cleanSender,
                 hash,
-                messageKey: cleanMessageKey
+                messageKey: cleanMessageKey,
+                watermarkDateStr: comparison.watermarkDateStr,
+                watermarkTimeLabel: comparison.watermarkTimeLabel,
+                sendDateStr: comparison.sendDateStr,
+                sendTimeLabel: comparison.sendTimeLabel,
+                diffMinutes: comparison.diffMinutes,
+                verificationStatus: comparison.verificationStatus,
+                verificationNote: comparison.verificationNote,
+                appHint: comparison.appHint
             };
 
             const workers = await store.getWorkers();
@@ -296,22 +320,23 @@ function registerZaloAttendanceRoutes(app, { store, dataDir, uploadsDir }) {
             if (!match.matched || !match.worker) {
                 const queueRes = await store.addZaloUnmatched({
                     senderName: cleanSender || 'Không rõ tên',
-                    dateStr: effectiveDateStr,
-                    session: clockInfo.session,
-                    timeLabel: clockInfo.timeLabel,
-                    capturedAt: clockInfo.isoUtc,
+                    dateStr: sendDateStr,
+                    session: comparison.effectiveSession,
+                    timeLabel: comparison.effectiveTimeLabel,
+                    capturedAt: photoItem.capturedAt,
                     caption: cleanCaption,
                     photoUrl,
                     hash,
                     messageKey: cleanMessageKey,
                     groupName: cleanGroup,
                     candidates: match.candidates,
-                    reason: match.reason
+                    reason: match.reason,
+                    meta: comparison
                 });
                 if (queueRes.added) {
                     appendActivity({
                         type: 'unmatched',
-                        message: `Ảnh lúc ${clockInfo.timeLabel} từ "${cleanSender || 'Không rõ tên'}" chưa khớp thợ nào (${match.reason}).`
+                        message: `Ảnh lúc ${clockInfo.timeLabel} từ "${cleanSender || 'Không rõ tên'}" chưa khớp thợ nào${comparison.watermarkTimeLabel ? ` (ảnh ${comparison.watermarkTimeLabel} ${comparison.watermarkDateStr})` : ''}.`
                     });
                 }
                 return res.json({
@@ -321,6 +346,48 @@ function registerZaloAttendanceRoutes(app, { store, dataDir, uploadsDir }) {
                     reason: match.reason,
                     candidates: match.candidates,
                     unmatched: queueRes.item,
+                    watermark,
+                    comparison,
+                    photoUrl
+                });
+            }
+
+            if (comparison.requiresReview && !allowMismatchAuto) {
+                const queueRes = await store.addZaloUnmatched({
+                    senderName: cleanSender || match.worker.name,
+                    dateStr: sendDateStr,
+                    session: comparison.effectiveSession,
+                    timeLabel: comparison.effectiveTimeLabel,
+                    capturedAt: photoItem.capturedAt,
+                    caption: cleanCaption,
+                    photoUrl,
+                    hash,
+                    messageKey: cleanMessageKey,
+                    groupName: cleanGroup,
+                    candidates: [{ id: match.worker.id, name: match.worker.name, score: match.score || 100 }],
+                    reason: comparison.verificationStatus,
+                    meta: {
+                        ...comparison,
+                        matchedWorkerId: match.worker.id,
+                        matchedWorkerName: match.worker.name
+                    }
+                });
+                if (queueRes.added) {
+                    appendActivity({
+                        type: 'mismatch',
+                        message: `${match.worker.name}: ${comparison.verificationNote}`
+                    });
+                }
+                return res.json({
+                    success: true,
+                    matched: true,
+                    queuedForReview: true,
+                    queued: queueRes.added,
+                    worker: { id: match.worker.id, name: match.worker.name },
+                    reason: comparison.verificationStatus,
+                    unmatched: queueRes.item,
+                    watermark,
+                    comparison,
                     photoUrl
                 });
             }
@@ -339,7 +406,7 @@ function registerZaloAttendanceRoutes(app, { store, dataDir, uploadsDir }) {
                 await store.upsertAttendanceRecord(effectiveDateStr, match.worker.id, result.nextRecord);
                 appendActivity({
                     type: 'attendance',
-                    message: `${match.worker.name}: ${result.action} (${result.ruleApplied}) từ ảnh lúc ${clockInfo.timeLabel}`
+                    message: `${match.worker.name}: ${result.action} (${result.ruleApplied}) · ${comparison.verificationNote}`
                 });
             }
 
@@ -364,6 +431,8 @@ function registerZaloAttendanceRoutes(app, { store, dataDir, uploadsDir }) {
                 matchType: match.matchType,
                 dateStr: effectiveDateStr,
                 photoUrl,
+                watermark,
+                comparison,
                 ...result,
                 botReply
             });
@@ -393,14 +462,18 @@ function registerZaloAttendanceRoutes(app, { store, dataDir, uploadsDir }) {
 
             const workerId = String(req.body?.workerId || '').trim();
             const saveAlias = req.body?.saveAlias !== false;
+            const targetDateChoice = String(req.body?.targetDate || '').trim();
+            const settings = await store.getSettings();
+            const zaloConfig = mergeZaloAttendanceConfig(settings?.zaloAttendance);
             const workers = await store.getWorkers();
             const worker = workers.find((w) => String(w.id) === workerId);
             if (!worker) {
                 return res.status(404).json({ error: 'Không tìm thấy công nhân đã chọn.' });
             }
 
+            const isMismatchReview = unmatched.reason === 'date_mismatch' || unmatched.reason === 'time_ahead';
             let updatedWorker = worker;
-            if (saveAlias && unmatched.senderName && unmatched.senderName !== 'Không rõ tên') {
+            if (saveAlias && !isMismatchReview && unmatched.senderName && unmatched.senderName !== 'Không rõ tên') {
                 const existingAliases = parseZaloAliases(worker.zaloNames);
                 const senderNorm = normalizeViSearchText(unmatched.senderName);
                 const hasAlias = existingAliases.some((a) => normalizeViSearchText(a) === senderNorm);
@@ -413,20 +486,40 @@ function registerZaloAttendanceRoutes(app, { store, dataDir, uploadsDir }) {
                 }
             }
 
+            const meta = unmatched.meta || {};
+            const useWatermarkDate = targetDateChoice === 'watermark' && /^\d{4}-\d{2}-\d{2}$/.test(String(meta.watermarkDateStr || ''));
+            const chosenDateStr = useWatermarkDate
+                ? meta.watermarkDateStr
+                : (/^\d{4}-\d{2}-\d{2}$/.test(targetDateChoice) ? targetDateChoice : unmatched.dateStr);
+
+            const effectiveTimeLabel = (useWatermarkDate && meta.watermarkTimeLabel) ? meta.watermarkTimeLabel : (unmatched.timeLabel || '');
+            const hourNum = effectiveTimeLabel ? Number(effectiveTimeLabel.split(':')[0] || 0) : 8;
+            const chosenSession = effectiveTimeLabel
+                ? (hourNum < Number(zaloConfig.morningCutoffHour || 12) ? 'morning' : 'afternoon')
+                : (unmatched.session === 'afternoon' ? 'afternoon' : 'morning');
+
             const existingRecord = typeof store.getAttendanceRecord === 'function'
-                ? await store.getAttendanceRecord(unmatched.dateStr, worker.id)
+                ? await store.getAttendanceRecord(chosenDateStr, worker.id)
                 : null;
 
             const photoItem = {
                 id: unmatched.id,
                 url: unmatched.photoUrl,
-                session: unmatched.session === 'afternoon' ? 'afternoon' : 'morning',
+                session: chosenSession,
                 capturedAt: unmatched.capturedAt || '',
-                timeLabel: unmatched.timeLabel || '',
+                timeLabel: effectiveTimeLabel,
                 caption: unmatched.caption || '',
                 senderName: unmatched.senderName || '',
                 hash: unmatched.hash || '',
-                messageKey: unmatched.messageKey || ''
+                messageKey: unmatched.messageKey || '',
+                watermarkDateStr: meta.watermarkDateStr || '',
+                watermarkTimeLabel: meta.watermarkTimeLabel || '',
+                sendDateStr: meta.sendDateStr || unmatched.dateStr,
+                sendTimeLabel: meta.sendTimeLabel || unmatched.timeLabel || '',
+                diffMinutes: meta.diffMinutes ?? null,
+                verificationStatus: meta.verificationStatus || '',
+                verificationNote: meta.verificationNote || '',
+                appHint: meta.appHint || ''
             };
 
             const attendanceResult = computeCachAAttendance({
@@ -436,18 +529,18 @@ function registerZaloAttendanceRoutes(app, { store, dataDir, uploadsDir }) {
             });
 
             if (attendanceResult.updated) {
-                await store.upsertAttendanceRecord(unmatched.dateStr, worker.id, attendanceResult.nextRecord);
+                await store.upsertAttendanceRecord(chosenDateStr, worker.id, attendanceResult.nextRecord);
             }
             await store.removeZaloUnmatched(unmatched.id);
             appendActivity({
                 type: 'assigned',
-                message: `Đã gán ảnh "${unmatched.senderName}" ngày ${unmatched.dateStr} cho ${worker.name}.`
+                message: `Đã duyệt ảnh "${unmatched.senderName}" vào ngày ${chosenDateStr} cho ${worker.name}.`
             });
 
             return res.json({
                 success: true,
                 worker: updatedWorker,
-                dateStr: unmatched.dateStr,
+                dateStr: chosenDateStr,
                 attendanceResult
             });
         } catch (err) {

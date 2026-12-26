@@ -1075,6 +1075,9 @@ const Attendance = () => {
                                     {recordPhotos.length > 0 && (
                                       <span className="cell-photo-chip"><Camera size={10} /> {recordPhotos.length}</span>
                                     )}
+                                    {recordPhotos.some((p) => p.verificationStatus === 'delayed_send') && (
+                                      <span className="cell-verify-chip is-delayed">Gửi bù</span>
+                                    )}
                                   </div>
                                 )}
                                 {record.note && (
@@ -1507,21 +1510,47 @@ const Attendance = () => {
                             </span>
                           </div>
                           {recPhotos.length > 0 && (
-                            <div className="att-evidence-grid">
-                              {recPhotos.map((photo, idx) => (
-                                <button
-                                  key={photo.id || idx}
-                                  type="button"
-                                  className="att-evidence-thumb"
-                                  onClick={() => setLightboxPhoto({ ...photo, workerName: selectedCell.worker.name, dateStr: selectedCell.dateStr })}
-                                >
-                                  <img src={resolveServerAssetUrl(photo.url)} alt={`Ảnh ${idx + 1}`} />
-                                  <span className="att-evidence-tag tabular-nums">
-                                    {photo.session === 'morning' ? 'Sáng' : 'Chiều'} {photo.timeLabel || ''}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
+                            <>
+                              <div className="att-evidence-grid">
+                                {recPhotos.map((photo, idx) => (
+                                  <button
+                                    key={photo.id || idx}
+                                    type="button"
+                                    className="att-evidence-thumb"
+                                    onClick={() => setLightboxPhoto({ ...photo, workerName: selectedCell.worker.name, dateStr: selectedCell.dateStr })}
+                                  >
+                                    <img src={resolveServerAssetUrl(photo.url)} alt={`Ảnh ${idx + 1}`} />
+                                    <span className="att-evidence-tag tabular-nums">
+                                      {photo.session === 'morning' ? 'Sáng' : 'Chiều'} {photo.timeLabel || ''}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="att-evidence-log">
+                                {recPhotos.map((photo, idx) => {
+                                  const st = photo.verificationStatus || '';
+                                  const pillClass =
+                                    st === 'matched' ? 'is-matched' :
+                                    st === 'delayed_send' ? 'is-delayed' :
+                                    st === 'date_mismatch' || st === 'time_ahead' ? 'is-mismatch' :
+                                    'is-missing';
+                                  const pillText =
+                                    st === 'matched' ? 'Khớp giờ' :
+                                    st === 'delayed_send' ? 'Gửi bù' :
+                                    st === 'date_mismatch' || st === 'time_ahead' ? 'Lệch giờ' :
+                                    st === 'no_watermark' ? 'Không watermark' : 'Ảnh Zalo';
+                                  return (
+                                    <div key={`meta-${photo.id || idx}`} className="att-evidence-meta-row">
+                                      <span className={`att-verify-pill ${pillClass}`}>{pillText}</span>
+                                      <span className="att-evidence-meta-copy tabular-nums">
+                                        {photo.watermarkTimeLabel ? `Ảnh: ${photo.watermarkTimeLabel}` : 'Không đọc thấy giờ ảnh'}
+                                        {photo.sendTimeLabel ? ` · Gửi Zalo: ${photo.sendTimeLabel}` : ''}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </>
                           )}
                         </div>
                       );
@@ -1607,7 +1636,8 @@ const Attendance = () => {
               <strong>{lightboxPhoto.workerName}</strong> · {lightboxPhoto.dateStr}{' '}
               {lightboxPhoto.session === 'morning' ? 'Sáng' : 'Chiều'} {lightboxPhoto.timeLabel || ''}
               {lightboxPhoto.senderName ? ` (Nick Zalo: ${lightboxPhoto.senderName})` : ''}
-              {lightboxPhoto.caption ? ` — ${lightboxPhoto.caption}` : ''}
+              {lightboxPhoto.verificationNote ? ` — ${lightboxPhoto.verificationNote}` : ''}
+              {lightboxPhoto.caption ? ` (${lightboxPhoto.caption})` : ''}
             </div>
           </div>
         </div>

@@ -139,6 +139,7 @@ async function createPostgresStore(options = {}) {
                 group_name TEXT DEFAULT '',
                 candidates JSONB NOT NULL DEFAULT '[]'::jsonb,
                 reason TEXT DEFAULT 'no_match',
+                meta JSONB NOT NULL DEFAULT '{}'::jsonb,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
 
@@ -186,6 +187,7 @@ async function createPostgresStore(options = {}) {
             await query('ALTER TABLE workers ADD COLUMN IF NOT EXISTS zalo_names TEXT DEFAULT \'\'');
             await query('ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT \'manual\'');
             await query('ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS photos JSONB NOT NULL DEFAULT \'[]\'::jsonb');
+            await query('ALTER TABLE zalo_unmatched_photos ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT \'{}\'::jsonb');
         } catch (e) {
             console.error('Migration error:', e);
         }
@@ -580,7 +582,7 @@ async function createPostgresStore(options = {}) {
         async getZaloUnmatched() {
             const res = await query(
                 `SELECT id, sender_name, date_str, session, time_label, captured_at, caption,
-                        photo_url, photo_hash, message_key, group_name, candidates, reason, created_at
+                        photo_url, photo_hash, message_key, group_name, candidates, reason, meta, created_at
                  FROM zalo_unmatched_photos
                  ORDER BY created_at DESC
                  LIMIT 100`
@@ -599,13 +601,14 @@ async function createPostgresStore(options = {}) {
                 groupName: row.group_name || '',
                 candidates: Array.isArray(row.candidates) ? row.candidates : [],
                 reason: row.reason || 'no_match',
+                meta: row.meta && typeof row.meta === 'object' ? row.meta : {},
                 createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at || '')
             }));
         },
         async getZaloUnmatchedById(id) {
             const res = await query(
                 `SELECT id, sender_name, date_str, session, time_label, captured_at, caption,
-                        photo_url, photo_hash, message_key, group_name, candidates, reason, created_at
+                        photo_url, photo_hash, message_key, group_name, candidates, reason, meta, created_at
                  FROM zalo_unmatched_photos WHERE id = $1 LIMIT 1`,
                 [String(id)]
             );
@@ -625,6 +628,7 @@ async function createPostgresStore(options = {}) {
                 groupName: row.group_name || '',
                 candidates: Array.isArray(row.candidates) ? row.candidates : [],
                 reason: row.reason || 'no_match',
+                meta: row.meta && typeof row.meta === 'object' ? row.meta : {},
                 createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at || '')
             };
         },
@@ -644,8 +648,8 @@ async function createPostgresStore(options = {}) {
             await query(
                 `INSERT INTO zalo_unmatched_photos (
                     id, sender_name, date_str, session, time_label, captured_at, caption,
-                    photo_url, photo_hash, message_key, group_name, candidates, reason
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13)`,
+                    photo_url, photo_hash, message_key, group_name, candidates, reason, meta
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14::jsonb)`,
                 [
                     id,
                     item.senderName || '',
@@ -659,7 +663,8 @@ async function createPostgresStore(options = {}) {
                     item.messageKey || '',
                     item.groupName || '',
                     JSON.stringify(Array.isArray(item.candidates) ? item.candidates : []),
-                    item.reason || 'no_match'
+                    item.reason || 'no_match',
+                    JSON.stringify(item.meta && typeof item.meta === 'object' ? item.meta : {})
                 ]
             );
             return { added: true, item: { id, ...item } };

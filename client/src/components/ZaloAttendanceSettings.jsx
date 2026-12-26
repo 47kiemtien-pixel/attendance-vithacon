@@ -61,6 +61,7 @@ const ZaloAttendanceSettings = () => {
 
   const [selectedWorkers, setSelectedWorkers] = useState({});
   const [saveAliasMap, setSaveAliasMap] = useState({});
+  const [targetDateMap, setTargetDateMap] = useState({});
   const [openPickerId, setOpenPickerId] = useState(null);
   const [previewPhoto, setPreviewPhoto] = useState(null);
   const initializedRef = useRef(false);
@@ -204,8 +205,9 @@ const ZaloAttendanceSettings = () => {
     setBusyAction(`assign-${item.id}`);
     try {
       const saveAlias = saveAliasMap[item.id] !== false;
-      const res = await assignZaloUnmatchedPhoto(item.id, { workerId, saveAlias });
-      toast.success(`Đã chấm công ngày ${item.dateStr} cho ${res?.worker?.name || 'thợ'}.`);
+      const targetDate = targetDateMap[item.id] || (item.meta?.watermarkDateStr ? 'watermark' : 'send');
+      const res = await assignZaloUnmatchedPhoto(item.id, { workerId, saveAlias, targetDate });
+      toast.success(`Đã chấm công ngày ${res?.dateStr || item.dateStr} cho ${res?.worker?.name || 'thợ'}.`);
       await loadAll({ silent: true });
     } catch (err) {
       toast.error(err?.response?.data?.error || 'Không gán được ảnh cho công nhân.');
@@ -483,18 +485,18 @@ const ZaloAttendanceSettings = () => {
         </div>
       </div>
 
-      {/* Unmatched Queue */}
+      {/* Unmatched & Time Verification Queue */}
       <div className="zalo-unmatched-section">
         <div className="zalo-unmatched-head">
           <h3>
-            <UserCheck size={17} color="var(--primary)" /> Ảnh chờ khớp tên thợ ({unmatched.length})
+            <UserCheck size={17} color="var(--primary)" /> Ảnh chờ khớp tên & kiểm tra lệch giờ ({unmatched.length})
           </h3>
-          <span>Khi nick Zalo của thợ chưa khớp tên trong bảng công, gán 1 lần ở đây để các lần sau tự động nhận.</span>
+          <span>Khi nick Zalo chưa khớp thợ hoặc ngày/giờ trên watermark ảnh khác ngày gửi Zalo, ảnh sẽ dừng ở đây để quản lý duyệt.</span>
         </div>
 
         {unmatched.length === 0 ? (
           <div className="zalo-unmatched-empty">
-            <CheckCircle2 size={16} color="#16a34a" /> Hiện không có ảnh nào chưa khớp tên thợ.
+            <CheckCircle2 size={16} color="#16a34a" /> Hiện không có ảnh nào chờ khớp tên hoặc bị lệch ngày/giờ.
           </div>
         ) : (
           <div className="zalo-unmatched-list">
@@ -502,9 +504,13 @@ const ZaloAttendanceSettings = () => {
               const selectedId = selectedWorkers[item.id] ?? item.candidates?.[0]?.id ?? '';
               const chosenWorker = workers.find((w) => String(w.id) === String(selectedId));
               const isAliasChecked = saveAliasMap[item.id] !== false;
+              const isMismatch = item.reason === 'date_mismatch' || item.reason === 'time_ahead';
+              const meta = item.meta || {};
+              const hasDiffWmDate = Boolean(meta.watermarkDateStr && meta.watermarkDateStr !== item.dateStr);
+              const selectedTargetDate = targetDateMap[item.id] || (hasDiffWmDate ? 'watermark' : 'send');
 
               return (
-                <article key={item.id} className="zalo-unmatched-card">
+                <article key={item.id} className={`zalo-unmatched-card ${isMismatch ? 'is-mismatch' : ''}`}>
                   <button
                     type="button"
                     className="zalo-thumb-btn"
@@ -517,11 +523,41 @@ const ZaloAttendanceSettings = () => {
                   <div className="zalo-unmatched-info">
                     <div className="zalo-unmatched-sender">
                       <strong>{item.senderName}</strong>
-                      <span className="zalo-session-pill">
-                        {item.session === 'morning' ? 'Sáng' : 'Chiều'} · {item.timeLabel || '--:--'} · {item.dateStr}
+                      <span className={`zalo-reason-pill ${isMismatch ? 'is-mismatch' : 'is-unmatched'}`}>
+                        {isMismatch ? 'Lệch ngày/giờ watermark' : 'Chưa khớp tên'}
                       </span>
+                      <span className="zalo-session-pill tabular-nums">
+                        Zalo gửi: {meta.sendTimeLabel || item.timeLabel || '--:--'} · {item.dateStr}
+                      </span>
+                      {meta.watermarkTimeLabel && (
+                        <span className="zalo-session-pill tabular-nums">
+                          Watermark: {meta.watermarkTimeLabel} · {meta.watermarkDateStr || item.dateStr}
+                        </span>
+                      )}
                     </div>
+                    {meta.verificationNote && (
+                      <p className="zalo-unmatched-caption">{meta.verificationNote}</p>
+                    )}
                     {item.caption && <p className="zalo-unmatched-caption">{item.caption}</p>}
+
+                    {hasDiffWmDate && (
+                      <div className="zalo-target-date-row">
+                        <button
+                          type="button"
+                          className={`zalo-group-chip ${selectedTargetDate === 'watermark' ? 'is-active' : ''}`}
+                          onClick={() => setTargetDateMap((prev) => ({ ...prev, [item.id]: 'watermark' }))}
+                        >
+                          Chấm theo ngày trên ảnh ({meta.watermarkDateStr})
+                        </button>
+                        <button
+                          type="button"
+                          className={`zalo-group-chip ${selectedTargetDate === 'send' ? 'is-active' : ''}`}
+                          onClick={() => setTargetDateMap((prev) => ({ ...prev, [item.id]: 'send' }))}
+                        >
+                          Chấm theo ngày gửi Zalo ({item.dateStr})
+                        </button>
+                      </div>
+                    )}
 
                     <div className="zalo-unmatched-controls">
                       <div className="zalo-picker-wrap" data-zalo-worker-picker>
@@ -554,14 +590,16 @@ const ZaloAttendanceSettings = () => {
                         )}
                       </div>
 
-                      <label className="zalo-alias-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={isAliasChecked}
-                          onChange={(e) => setSaveAliasMap((prev) => ({ ...prev, [item.id]: e.target.checked }))}
-                        />
-                        <span>Nhớ tên Zalo này</span>
-                      </label>
+                      {!isMismatch && (
+                        <label className="zalo-alias-checkbox">
+                          <input
+                            type="checkbox"
+                            checked={isAliasChecked}
+                            onChange={(e) => setSaveAliasMap((prev) => ({ ...prev, [item.id]: e.target.checked }))}
+                          />
+                          <span>Nhớ tên Zalo này</span>
+                        </label>
+                      )}
 
                       <button
                         type="button"
@@ -569,7 +607,7 @@ const ZaloAttendanceSettings = () => {
                         onClick={() => handleAssignUnmatched(item)}
                         disabled={Boolean(busyAction)}
                       >
-                        {busyAction === `assign-${item.id}` ? 'Đang gán...' : 'Chấm công'}
+                        {busyAction === `assign-${item.id}` ? 'Đang duyệt...' : 'Chấm công'}
                       </button>
 
                       <button
