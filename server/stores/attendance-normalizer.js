@@ -105,6 +105,9 @@ function normalizeAttendanceRecord(record) {
             session: item.session === 'afternoon' ? 'afternoon' : 'morning',
             capturedAt: normalizeText(item.capturedAt),
             timeLabel: normalizeClockTime(item.timeLabel),
+            ...(normalizeClockTime(item.effectiveTimeLabel)
+                ? { effectiveTimeLabel: normalizeClockTime(item.effectiveTimeLabel) }
+                : {}),
             caption: normalizeText(item.caption),
             senderName: normalizeText(item.senderName),
             hash: normalizeText(item.hash),
@@ -118,7 +121,14 @@ function normalizeAttendanceRecord(record) {
                 : null,
             verificationStatus: normalizeText(item.verificationStatus),
             verificationNote: normalizeText(item.verificationNote),
-            appHint: normalizeText(item.appHint)
+            appHint: normalizeText(item.appHint),
+            ...(normalizeText(item.approvedException)
+                ? { approvedException: normalizeText(item.approvedException) }
+                : {}),
+            ...(item.lateReminder === true ? { lateReminder: true } : {}),
+            ...(Array.isArray(item.noteKeys) && item.noteKeys.length > 0
+                ? { noteKeys: item.noteKeys.map((k) => normalizeText(k)).filter(Boolean).slice(-20) }
+                : {})
         });
         if (photos.length >= 20) break;
     }

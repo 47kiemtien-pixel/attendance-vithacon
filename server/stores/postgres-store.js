@@ -556,6 +556,13 @@ async function createPostgresStore(options = {}) {
                 }
             });
         },
+        async deleteAttendanceRecord(date, workerId) {
+            const res = await query(
+                'DELETE FROM attendance_records WHERE attendance_date = $1 AND worker_id = $2',
+                [date, String(workerId)]
+            );
+            return res.rowCount > 0;
+        },
         async upsertAttendanceRecord(date, workerId, recordData) {
             return await transaction(async (client) => {
                 const existingRes = await client.query(
@@ -672,6 +679,19 @@ async function createPostgresStore(options = {}) {
         async removeZaloUnmatched(id) {
             const res = await query('DELETE FROM zalo_unmatched_photos WHERE id = $1', [String(id)]);
             return res.rowCount > 0;
+        },
+        async updateZaloUnmatchedCaption(id, caption, metaPatch = null) {
+            const current = await this.getZaloUnmatchedById(id);
+            if (!current) return null;
+            const nextCaption = String(caption || '');
+            const nextMeta = metaPatch && typeof metaPatch === 'object'
+                ? { ...(current.meta || {}), ...metaPatch }
+                : (current.meta || {});
+            await query(
+                'UPDATE zalo_unmatched_photos SET caption = $2, meta = $3::jsonb WHERE id = $1',
+                [String(id), nextCaption, JSON.stringify(nextMeta)]
+            );
+            return { ...current, caption: nextCaption, meta: nextMeta };
         },
         async getBackup() {
             return {

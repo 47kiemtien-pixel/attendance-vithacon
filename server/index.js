@@ -1009,6 +1009,8 @@ function setDownloadFilename(res, filename) {
 }
 
 const { registerZaloAttendanceRoutes } = require('./lib/zalo-attendance-routes');
+const { sanitizeZaloConfigForClient } = require('./stores/zalo-attendance');
+const { createRealtimeHub } = require('./lib/realtime-hub');
 
 // Server Core
 async function createServer(options = {}) {
@@ -1016,12 +1018,18 @@ async function createServer(options = {}) {
     const port = Number(options.port || process.env.ATTENDANCE_SERVER_PORT || 5005);
     const dataDir = options.dataDir || path.join(__dirname, 'data');
     const store = await createStore({ ...options, dataDir });
+    const realtimeHub = createRealtimeHub();
     app.use(cors());
     app.use(bodyParser.json({ limit: '15mb' }));
+
+    app.get('/api/events', (req, res) => realtimeHub.registerClient(req, res));
+    app.get('/api/events/poll', (req, res) => realtimeHub.handleLongPoll(req, res));
+
     registerZaloAttendanceRoutes(app, {
         store,
         dataDir,
-        uploadsDir: options.uploadsDir || (options.dataDir ? path.join(options.dataDir, 'uploads', 'attendance-photos') : path.join(__dirname, 'uploads', 'attendance-photos'))
+        uploadsDir: options.uploadsDir || (options.dataDir ? path.join(options.dataDir, 'uploads', 'attendance-photos') : path.join(__dirname, 'uploads', 'attendance-photos')),
+        realtimeHub
     });
 
     // Banks & VietQR APIs
@@ -1098,8 +1106,16 @@ async function createServer(options = {}) {
 
     // Workers
     app.get('/api/workers', async (req, res) => res.json(await store.getWorkers()));
-    app.post('/api/workers', async (req, res) => res.json(await store.createWorker(req.body)));
-    app.put('/api/workers/:id', async (req, res) => res.json(await store.updateWorker(req.params.id, req.body)));
+    app.post('/api/workers', async (req, res) => {
+        const created = await store.createWorker(req.body);
+        realtimeHub.emitChange(['workers']);
+        res.json(created);
+    });
+    app.put('/api/workers/:id', async (req, res) => {
+        const updated = await store.updateWorker(req.params.id, req.body);
+        realtimeHub.emitChange(['workers']);
+        res.json(updated);
+    });
     app.delete('/api/workers/:id', async (req, res) => {
         try {
             // Không xóa vĩnh viễn công nhân để bảo toàn lịch sử chấm công & tiền lương, chỉ chuyển sang ẩn (resigned)
@@ -1107,6 +1123,7 @@ async function createServer(options = {}) {
             if (!updated) {
                 return res.status(404).json({ error: 'Worker not found' });
             }
+            realtimeHub.emitChange(['workers']);
             res.json({ success: true, id: req.params.id, status: 'resigned', message: 'Worker hidden successfully' });
         } catch (err) {
             console.error('Error hiding worker:', err);
@@ -1116,7 +1133,11 @@ async function createServer(options = {}) {
 
     // Attendance
     app.get('/api/attendance', async (req, res) => res.json(await store.getAttendance()));
-    app.post('/api/attendance', async (req, res) => res.json(await store.replaceAttendanceForDate(req.body.date, req.body.records)));
+    app.post('/api/attendance', async (req, res) => {
+        const result = await store.replaceAttendanceForDate(req.body.date, req.body.records);
+        realtimeHub.emitChange(['attendance'], { dateStr: req.body.date });
+        res.json(result);
+    });
     app.post('/api/attendance/record', async (req, res) => {
         const { date, workerId, status, dailyRate, workMinutes, checkIn, checkOut, breakMinutes, position, location, note, travelCost, source, photos } = req.body;
         const result = await store.upsertAttendanceRecord(date, workerId, {
@@ -1133,13 +1154,21 @@ async function createServer(options = {}) {
             source: source === 'zalo_auto' ? 'zalo_auto' : 'manual',
             ...(photos !== undefined ? { photos } : {})
         });
+        realtimeHub.emitChange(['attendance'], { dateStr: date, workerId });
         res.json(result || { success: true });
     });
 
     // Settings
-    app.get('/api/settings', async (req, res) => res.json(await store.getSettings()));
+    app.get('/api/settings', async (req, res) => {
+        const s = await store.getSettings();
+        res.json({
+            ...s,
+            zaloAttendance: sanitizeZaloConfigForClient(s?.zaloAttendance)
+        });
+    });
     app.post('/api/settings', async (req, res) => {
         const result = await store.saveSettings(req.body);
+        realtimeHub.emitChange(['settings']);
         res.json(result || { success: true });
     });
     app.get('/api/auth/status', (req, res) => res.json({ authRequired: false }));

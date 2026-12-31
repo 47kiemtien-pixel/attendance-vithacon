@@ -204,24 +204,36 @@ const ZaloAttendanceSettings = () => {
     }
     setBusyAction(`assign-${item.id}`);
     try {
-      const saveAlias = saveAliasMap[item.id] !== false;
+      const saveAlias = item.reason === 'no_match' ? saveAliasMap[item.id] !== false : false;
       const targetDate = targetDateMap[item.id] || (item.meta?.watermarkDateStr ? 'watermark' : 'send');
       const res = await assignZaloUnmatchedPhoto(item.id, { workerId, saveAlias, targetDate });
-      toast.success(`Đã chấm công ngày ${res?.dateStr || item.dateStr} cho ${res?.worker?.name || 'thợ'}.`);
+      const act = res?.attendanceResult?.action;
+      if (item.reason === 'note_exception') {
+        if (act === 'approved_network_delay') {
+          toast.success(`Đã duyệt đủ nửa công (4g) cho ${res?.worker?.name || 'thợ'} (báo cáo 19h vẫn nhắc chấm công muộn).`);
+        } else if (act === 'recorded_leave_exception') {
+          toast.success(`Đã ghi nhận nghỉ phép ngày ${res?.dateStr || item.dateStr} cho ${res?.worker?.name || 'thợ'}.`);
+        } else {
+          toast.success(`Đã xác nhận phát sinh ngày ${res?.dateStr || item.dateStr} cho ${res?.worker?.name || 'thợ'}.`);
+        }
+      } else {
+        toast.success(`Đã chấm công ngày ${res?.dateStr || item.dateStr} cho ${res?.worker?.name || 'thợ'}.`);
+      }
       await loadAll({ silent: true });
     } catch (err) {
-      toast.error(err?.response?.data?.error || 'Không gán được ảnh cho công nhân.');
+      toast.error(err?.response?.data?.error || 'Không duyệt được mục này.');
     } finally {
       setBusyAction('');
     }
   };
 
-  const handleDismissUnmatched = async (id) => {
+  const handleDismissUnmatched = async (item) => {
+    const id = typeof item === 'object' ? item.id : item;
     setBusyAction(`dismiss-${id}`);
     try {
       await deleteZaloUnmatchedPhoto(id);
       setUnmatched((list) => list.filter((x) => x.id !== id));
-      toast.success('Đã bỏ qua ảnh này.');
+      toast.success(item?.reason === 'note_exception' ? 'Đã bỏ qua và giữ nguyên bảng công hiện tại.' : 'Đã bỏ qua ảnh này.');
     } catch {
       toast.error('Không xóa được mục này.');
     } finally {
@@ -485,18 +497,18 @@ const ZaloAttendanceSettings = () => {
         </div>
       </div>
 
-      {/* Unmatched & Time Verification Queue */}
+      {/* Unmatched, Time Verification & Exception Queue */}
       <div className="zalo-unmatched-section">
         <div className="zalo-unmatched-head">
           <h3>
-            <UserCheck size={17} color="var(--primary)" /> Ảnh chờ khớp tên & kiểm tra lệch giờ ({unmatched.length})
+            <UserCheck size={17} color="var(--primary)" /> Cần duyệt & xử lý phát sinh ({unmatched.length})
           </h3>
-          <span>Khi nick Zalo chưa khớp thợ hoặc ngày/giờ trên watermark ảnh khác ngày gửi Zalo, ảnh sẽ dừng ở đây để quản lý duyệt.</span>
+          <span>Khi thợ nhắn báo phát sinh (nghỉ chiều, mất mạng, tăng ca...), ảnh lệch giờ hoặc nick Zalo chưa khớp tên sẽ hiện ở đây để quản lý bấm duyệt.</span>
         </div>
 
         {unmatched.length === 0 ? (
           <div className="zalo-unmatched-empty">
-            <CheckCircle2 size={16} color="#16a34a" /> Hiện không có ảnh nào chờ khớp tên hoặc bị lệch ngày/giờ.
+            <CheckCircle2 size={16} color="#16a34a" /> Hiện không có ảnh hoặc ca phát sinh nào chờ duyệt.
           </div>
         ) : (
           <div className="zalo-unmatched-list">
@@ -504,27 +516,53 @@ const ZaloAttendanceSettings = () => {
               const selectedId = selectedWorkers[item.id] ?? item.candidates?.[0]?.id ?? '';
               const chosenWorker = workers.find((w) => String(w.id) === String(selectedId));
               const isAliasChecked = saveAliasMap[item.id] !== false;
-              const isMismatch = item.reason === 'date_mismatch' || item.reason === 'time_ahead';
+              const isException = item.reason === 'note_exception';
+              const isMismatch = ['date_mismatch', 'time_ahead', 'delayed_review', 'ai_suspect'].includes(item.reason);
               const meta = item.meta || {};
+              const exceptionType = meta.exceptionType || '';
               const hasDiffWmDate = Boolean(meta.watermarkDateStr && meta.watermarkDateStr !== item.dateStr);
               const selectedTargetDate = targetDateMap[item.id] || (hasDiffWmDate ? 'watermark' : 'send');
+              const cardToneClass = isException ? 'is-exception' : isMismatch ? 'is-mismatch' : '';
+              const pillToneClass = isException ? 'is-exception' : isMismatch ? 'is-mismatch' : 'is-unmatched';
+              const pillText = isException
+                ? (meta.shortLabel || 'Phát sinh')
+                : isMismatch
+                  ? (item.reason === 'ai_suspect' ? 'Cảnh báo ảnh AI' : 'Lệch ngày/giờ watermark')
+                  : 'Chưa khớp tên';
+              const displayName = isException
+                ? (meta.matchedWorkerName || chosenWorker?.name || item.senderName)
+                : item.senderName;
+              const approveText = isException
+                ? (
+                    exceptionType === 'network_delay'
+                      ? 'Duyệt nửa công (4g)'
+                      : exceptionType === 'afternoon_off'
+                        ? 'Chốt nửa công (4g)'
+                        : exceptionType === 'absence_note'
+                          ? 'Duyệt nghỉ phép'
+                          : 'Xác nhận phát sinh'
+                  )
+                : 'Chấm công';
+              const dismissText = isException
+                ? (exceptionType === 'network_delay' ? 'Giữ giờ gốc' : 'Bỏ qua')
+                : '';
 
               return (
-                <article key={item.id} className={`zalo-unmatched-card ${isMismatch ? 'is-mismatch' : ''}`}>
+                <article key={item.id} className={`zalo-unmatched-card ${cardToneClass}`}>
                   <button
                     type="button"
                     className="zalo-thumb-btn"
                     onClick={() => setPreviewPhoto({ url: resolveServerAssetUrl(item.photoUrl), item })}
                     title="Xem ảnh lớn"
                   >
-                    <img src={resolveServerAssetUrl(item.photoUrl)} alt={`Ảnh từ ${item.senderName}`} />
+                    <img src={resolveServerAssetUrl(item.photoUrl)} alt={`Ảnh từ ${displayName}`} />
                   </button>
 
                   <div className="zalo-unmatched-info">
                     <div className="zalo-unmatched-sender">
-                      <strong>{item.senderName}</strong>
-                      <span className={`zalo-reason-pill ${isMismatch ? 'is-mismatch' : 'is-unmatched'}`}>
-                        {isMismatch ? 'Lệch ngày/giờ watermark' : 'Chưa khớp tên'}
+                      <strong>{displayName}</strong>
+                      <span className={`zalo-reason-pill ${pillToneClass}`}>
+                        {pillText}
                       </span>
                       <span className="zalo-session-pill tabular-nums">
                         Zalo gửi: {meta.sendTimeLabel || item.timeLabel || '--:--'} · {item.dateStr}
@@ -538,7 +576,7 @@ const ZaloAttendanceSettings = () => {
                     {meta.verificationNote && (
                       <p className="zalo-unmatched-caption">{meta.verificationNote}</p>
                     )}
-                    {item.caption && <p className="zalo-unmatched-caption">{item.caption}</p>}
+                    {!isException && item.caption && <p className="zalo-unmatched-caption">{item.caption}</p>}
 
                     {hasDiffWmDate && (
                       <div className="zalo-target-date-row">
@@ -590,7 +628,7 @@ const ZaloAttendanceSettings = () => {
                         )}
                       </div>
 
-                      {!isMismatch && (
+                      {!isMismatch && !isException && (
                         <label className="zalo-alias-checkbox">
                           <input
                             type="checkbox"
@@ -607,17 +645,18 @@ const ZaloAttendanceSettings = () => {
                         onClick={() => handleAssignUnmatched(item)}
                         disabled={Boolean(busyAction)}
                       >
-                        {busyAction === `assign-${item.id}` ? 'Đang duyệt...' : 'Chấm công'}
+                        {busyAction === `assign-${item.id}` ? 'Đang duyệt...' : approveText}
                       </button>
 
                       <button
                         type="button"
                         className="btn btn-outline btn-danger-soft"
-                        onClick={() => handleDismissUnmatched(item.id)}
+                        onClick={() => handleDismissUnmatched(item)}
                         disabled={Boolean(busyAction)}
-                        title="Bỏ qua ảnh này"
+                        title={dismissText || 'Bỏ qua ảnh này'}
                       >
                         <Trash2 size={15} />
+                        {dismissText && <span style={{ marginLeft: '4px' }}>{dismissText}</span>}
                       </button>
                     </div>
                   </div>

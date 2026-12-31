@@ -142,6 +142,18 @@ function createJsonStore(dataDir) {
             const dayRecord = attendance.find((entry) => entry.date === date);
             return dayRecord?.records.find((r) => String(r.workerId) === String(workerId)) || null;
         },
+        async deleteAttendanceRecord(date, workerId) {
+            const attendance = readData(attendanceFile);
+            let changed = false;
+            const next = attendance.map((entry) => {
+                if (entry.date !== date) return entry;
+                const filtered = (entry.records || []).filter((r) => String(r.workerId) !== String(workerId));
+                if (filtered.length !== (entry.records || []).length) changed = true;
+                return { ...entry, records: filtered };
+            }).filter((entry) => (entry.records || []).length > 0);
+            if (changed) writeData(attendanceFile, next);
+            return changed;
+        },
         async getZaloUnmatched() {
             return readData(zaloUnmatchedFile);
         },
@@ -170,6 +182,23 @@ function createJsonStore(dataDir) {
             const next = list.filter((item) => String(item.id) !== String(id));
             writeData(zaloUnmatchedFile, next);
             return next.length !== list.length;
+        },
+        async updateZaloUnmatchedCaption(id, caption, metaPatch = null) {
+            const list = readData(zaloUnmatchedFile);
+            let updated = null;
+            const next = list.map((item) => {
+                if (String(item.id) !== String(id)) return item;
+                updated = {
+                    ...item,
+                    caption: String(caption || ''),
+                    meta: metaPatch && typeof metaPatch === 'object'
+                        ? { ...(item.meta || {}), ...metaPatch }
+                        : (item.meta || {})
+                };
+                return updated;
+            });
+            if (updated) writeData(zaloUnmatchedFile, next);
+            return updated;
         },
         async getBackup() {
             return {

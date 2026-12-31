@@ -5517,6 +5517,11 @@ a:focus-visible {
   background: #fffafa;
 }
 
+.zalo-unmatched-card.is-exception {
+  border-color: #fcd34d;
+  background: #fffdf5;
+}
+
 .zalo-reason-pill {
   padding: 2px 8px;
   border-radius: 999px;
@@ -5527,6 +5532,11 @@ a:focus-visible {
 .zalo-reason-pill.is-mismatch {
   background: #fee2e2;
   color: #b91c1c;
+}
+
+.zalo-reason-pill.is-exception {
+  background: #fef3c7;
+  color: #b45309;
 }
 
 .zalo-reason-pill.is-unmatched {
